@@ -3,6 +3,9 @@
 ## Goal
 Every UI surface in Aetherion wears the Liquid Glass material and follows one Appearances pipeline: dark/light/system, Hermux skins/themes, Material You and wallpaper, with no functionality loss.
 
+## Target correction (2026-12-20, owner)
+The **WebView React UI in `MainActivity`** is the interface the owner actually uses (chat, drawer, marketplace, settings, models, appearance — 23 screenshots in `~/Screenshots for you`). All redesign work must land in `web/`. The native `NativeChat` interface is a separate screen the owner does not use; the native batches 1–2 were built on the wrong surface. Web-facing changes from those batches (OpenUI card glass, CSS token sweep) are the only ones that reached the owner's UI. From now on: WebView first; native work only if it serves the WebView shell (transparent WebView over a wallpaper). The Design Verifier runs live on the WebView UI against the owner's screenshots, every cycle.
+
 ## The loop (repeat each cycle)
 1. **Audit** — re-scan web/ and android/ for surfaces that do not reference glass tokens (`--gl-*`, `GlassSurface`, `liquid-glass`) or `LiquidComponents`; check every prior backlog row's status.
 2. **Batch** — take the highest-impact feasible group from the backlog; fix the pipeline before migrating more surfaces onto it.
@@ -14,10 +17,13 @@ Every UI surface in Aetherion wears the Liquid Glass material and follows one Ap
 ## Done
 - **Batch 1** (`0dbb8c5`): native chat/glass core — `GlassShader` QWEA0 lens + `sminPoly` droplet neck, `LiquidComponents`, `NativeChat` appearance pipeline + scroll morph, `Ambient` (15 wallpapers), `Appearances` (101 skins), Android 17 build.
 - **Batch 2** (`81f8f64`): shared `Palette.java`; AnswerBox glass; MainActivity launch status/nav bars; `LiquidComponents.syncAccessibility` wired from NativeChat/GlassLab; Dynamic UI (OpenUI) cards glass via `openui-glass.css`.
+- **Batch 3** (`7f32bc1`): web `--gl-*` skin mapping in `themes.ts` (GL_MAP + tinted glass); legacy-surface CSS sweep (toasts, menus, banners, canvas, hub/setup/gallery, media/TTS/HTML); 44px touch targets; forced-colors block; fullscreen restore via `Palette`; `LiquidDemo` accessibility sync. All native Batch 3 rows closed.
 
-## Backlog (cycle 2 audit — status from code, impact/effort inferred)
+## Backlog (cycle 3 — WebView-first; status from code, impact/effort inferred)
 
-### Batch 3 — pipeline + low-effort sweep (next)
+Batch 3 rows are CLOSED (see Done). Cycle 3 re-audit found the target was wrong: the owner's UI is the WebView React app, so the backlog is now WebView-first.
+
+### Batch 3 (CLOSED — kept for record)
 | surface | file | status | impact | effort |
 |---|---|---|---|---|
 | Web `--gl-*` tokens ignore the skin/Monet palette (chat, sheets, cards, OpenUI all follow light/dark only) | `web/src/themes.ts:123-196`, `styles.css:77-105,2838-2857` | OPEN | H | L |
@@ -30,7 +36,26 @@ Every UI surface in Aetherion wears the Liquid Glass material and follows one Ap
 | Native fullscreen restore via Palette | `MainActivity.java:2069` | OPEN | L | L |
 | `LiquidDemo` accessibility sync | `LiquidDemo.java:23,53` | OPEN | L | L |
 
-### Batch 4 — high impact / medium effort
+### Batch 4 — WebView Liquid Glass (NEXT — owner's actual UI, live-verifier findings)
+
+From the live verifier against the owner's 23 screenshots (full mandated critique below). The native batches 1–3 rows below are deprioritised behind this.
+
+| finding | file | severity | impact |
+|---|---|---|---|
+| No wallpaper/backdrop behind WebView; glass has nothing to refract — root cause of flat look | `MainActivity.java:107`, `styles.css:4260-4278`, `theme.ts:12` | critical | H |
+| "Refraction" is blur+saturation, not optics; sliders ship at 200% | `styles.css:4292`, `glass-settings.ts:16,19` | critical | H |
+| Chromatic dispersion deliberately deleted; no rim spectral split | `styles.css:4297` | critical | H |
+| Accent floods every pane/hairline instead of per-pixel backdrop tint | `themes.ts:209-214` | critical | H |
+| No droplet neck / scroll-driven top-bar morph in the WebView | `GlassSurface.tsx:38,70`, `main.tsx:17` | critical | H |
+| Accent wash flattens floor→face→well→key hierarchy | `styles.css:3264,3307` | major | H |
+| One-light-source specular missing (symmetric ring only) | `styles.css:84,87,98` | major | H |
+| No composited-contrast measurement for glass text | web (no `overLight` equivalent) | major | H |
+| Reduce Transparency fallback is a partial selector list | `styles.css:4780` | major | H |
+| Sub-44px targets; dead GlassContainer/union API; emoji in canvas empty state | `styles.css:852,3146,3221`, `GlassSurface.tsx` | minor | M |
+
+Verifier top 5: (1) real wallpaper behind WebView + palette into `--gl-*`; (2) displacement instead of blur-as-refraction, restore rim dispersion, ship 100% sliders; (3) stop accent-flooding panes, derive tint from backdrop; (4) port droplet neck + spring top-bar morph + use `unionId`; (5) composited-contrast check, token-level Reduce Transparency, 44px targets.
+
+### Batch 4 (old native rows — deprioritised, kept for record) — high impact / medium effort
 | surface | file | status | impact | effort |
 |---|---|---|---|---|
 | Unify glass intensity: 3 stores → 1 + WebView bridge | `glass-settings.ts`, `NativeChat.java:1642`, `GlassLab.java:28,98`, `MainActivity.java:3095` | OPEN | H | M |
@@ -45,9 +70,11 @@ Onboarding/first-run cards (`styles.css:3259,3298,3718,3746,3802`); launcher ico
 ### Batch 6 — high effort
 Native pages + Settings P1 (`PROGRESS.md:18`; no `NativePages` class exists yet).
 
-## Design verifier critique (cycle 2 — read-only, attacks the design)
+## Design verifier critiques (read-only, attacks the design, every cycle)
 
-Run every cycle. Findings are folded into the backlog; a fix that lands is struck through here with the batch that closed it.
+Run every cycle. Findings are folded into the backlog; a fix that lands is struck through here with the batch that closed it. The cycle-3 LIVE verifier used the identical mandate and format to cycle 2, with the WebView UI + owner's 23 screenshots as ground truth; its critique is folded into Batch 4 above and its top 5 is listed there.
+
+### Cycle 2 (native target — superseded as primary; kept for record)
 
 **Critical**
 - C1 Reduce Transparency never fills opaque: `GlassShader.java:71-72,81` only zeroes refraction/dispersion; the pane still samples the backdrop, tints, dims and scrims (`LiquidComponents.java:451-457`). Decouple from Increase Contrast; add an opaque fast path. → Batch 4.
