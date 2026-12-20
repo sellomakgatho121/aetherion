@@ -5,7 +5,7 @@ work items; this file is the human-readable snapshot.
 
 - **Native Liquid Glass port:** [docs/status/native-liquid-glass-redesign.md](docs/status/native-liquid-glass-redesign.md)
 - **Capability roadmap (draft, not started):** [docs/plans/aetherion-roadmap.md](docs/plans/aetherion-roadmap.md)
-- **Issues and milestones:** <https://github.com/sellomakgatho121/aetherion/issues>
+- **Issues and milestones:** <https://github.com/sellomakgatho121/aetherion/issues> — milestones P0 (Native chat), P1 (Native pages and Settings), P2 (Native rich content), P3 (Native edges), Release and update pipeline, Retire WebView; 10 tracked issues.
 
 ## Now — 2026-12-20
 
