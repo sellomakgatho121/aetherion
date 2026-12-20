@@ -1,0 +1,81 @@
+### 3.20 Shared UI kit + hard UI rules
+
+**Source files:** `web/src/components/ui.tsx`, `web/src/dialog.tsx`, `web/src/components/useSheetDrag.ts`, the primitives in `web/src/components/Screens.tsx`, `web/src/components/Linked.tsx`, `web/src/components/GlassSurface.tsx`, `web/src/theme.ts`, `web/src/backstack.ts` (the Android Back stack the sheets register with, 3.1).
+
+**`ui.tsx` — the app's own form controls.** Nothing here uses the browser or Android defaults.
+| Component | What it is | Behaviour |
+|---|---|---|
+| `Section` | A grouped card with an optional heading and footer text | Class `set-section`; the title is the heading |
+| `Row` | One row of a section: optional icon chip, title, sub line, value, trailing control, › | With `onClick` it is a button (haptic on tap, can be `disabled`, `danger` makes the icon and title red); without it a static row |
+| `IconChip`, `Tone` | The small coloured square with an emoji; tones gold, blue, green, purple, red, gray, teal | Colour comes from CSS variables |
+| `Toggle` | A switch (`role="switch"`, `aria-checked`) | Haptic; its `aria-label` is the label |
+| `ToggleRow` | A row whose whole width flips a `Toggle` | The switch's `aria-label` is the title when it is text, else "Toggle" |
+| `PickerSheet`, `Option` | A bottom sheet listing choices with a ✓ on the current one; options may have a group heading, sub text and icon | Picking an option calls `onPick` and closes; registers with Android Back; draggable by its grip |
+| `SelectRow` | A row that shows the current choice as its sub line and opens a `PickerSheet` | The replacement for `<select>` |
+| `SliderRow` | A title, the formatted value and a styled range slider | The one place a range input is used; it is drawn with the app's CSS (the `--pct` fill) |
+| `Collapse` | Wraps a body that opens and closes: mounts the children, then animates the wrapper's height and opacity (180 ms, Web Animations API); a body it has just mounted starts from height 0, so opening slides in; on close animates to 0, holds height 0 and opacity 0 inline once the animation ends (so it is never painted at full size before it goes), then unmounts (a timer of 280 ms unmounts it if the animation never reports finishing). `overflow: hidden` only while animating. Flipping `open` mid-animation continues from the current height | Used by `ToolCard`, `Reasoning` (the thought text), the todo list in `StatusBar` and the file list of `TurnChangesCard`. Not used for folded runs of tool calls, which stay instant (the chat keeps one child per item). Under `prefers-reduced-motion: reduce` it mounts and unmounts at once |
+| `Chevron` | A right-pointing SVG chevron (`.chevron`) that turns 90 degrees when `open`, with a `transition: transform .18s` | Replaces the text chevrons (`▾`/`▸`) in `.chev` spans: tool run heads, `Reasoning`, the todo list, the changed-files card and the Archived row. The profile switch in the drawer keeps its text `▴`/`▾` |
+| `Segmented` | A row of buttons, one selected | Used for the text-size choice in Appearance (the Memory screen's two tabs are plain styled buttons) |
+
+**Motion.** `Collapse`, `Chevron` and the send button's face change (`face-in`: the Send, Stop, Mic, Live, Steer and Queue buttons are keyed, so a new face fades and scales in over 120 ms) are all switched off by the phone's own "Remove animations" setting, which reaches the page as `prefers-reduced-motion: reduce`; there is no motion setting inside the app. The shared material adds bounded, transform/opacity-only motion: keys press in at `scale(0.98) translateY(1px)` in 120 ms and release on the 340 ms spring, lit faces (cards, theme rows, nav tiles) do the same one pixel lower, a 300 ms sheet rise and 360 ms screen entry, a 260 ms scroll-direction card lean (`main.tsx` writes `data-scroll-dir` from one passive listener and clears it 160 ms after scrolling stops), and a 1.25× slider-thumb growth on drag. No keyframe changes colour, and `prefers-reduced-motion` removes every transform. These were modelled on the press ring, page swap and scroll-shaping seen in Gama and Goat.
+
+**Neutral universal material (GlinUI).** The default palette is achromatic: `--bg:#0b0b0b` (OLED black, Light white), the `--gl-*` material tokens are white/black alpha, and `--accent`, `--lg-primary`, `--lg-secondary` and `--lg-tertiary` are greys. A linked Hermes skin is the only source of hue, and it reaches the UI through `--accent` alone (the sent message mixes it at 8%); nothing else repaints. `styles.css` builds four materials from the GlinUI tokens, each a separate recipe rather than one gradient everywhere: glass panes (`--gl-glass`, one `saturate(180%) blur()` pair, a top-lit 1px ring) for the header, composer bar, drawer, sheets, pills and the user bubble; lifted faces (the `--gl-sheen` over `--gl-face-1` plus the `--gl-ring` on the border box) for cards, settings cards, theme cards, nav tiles and tool cards; recessed wells (`--gl-well` with `--gl-inset`) for every input, search field, code block and diff; and tactile keys (the registered `--key-top`/`--key-bottom` gradient, inset light top and shade bottom, a 1px `--key-edge`) for buttons, the segmented control's selected option and the slider thumb, with the solid `--key-solid-*` key for Send, Allow and the primary button. Light, OLED black and dark each set their own values for those tokens, so no component carries a theme override. Where `backdrop-filter` is unavailable, and under `prefers-reduced-transparency: reduce`, glass panes fall back to the opaque `--gl-face-1`. Functional feedback colours (`--ok`, `--warn`, `--err`, syntax/diff palettes and the unread dot) are unchanged.
+
+**`dialog.tsx` — in-app dialogs.** `confirmDialog({ title, message, list, icon, confirmLabel, cancelLabel, danger })` returns a promise of true / false; `promptDialog({ …, placeholder, value, match })` returns the text or `null`. When `match` is set the confirm button stays disabled until the typed text equals it (type-the-name deletes). `DialogHost` (mounted once in `App.tsx`) shows the first queued request as a bottom sheet with `role="alertdialog"`; further requests wait in a queue. Cancel, the backdrop, dragging down and Android Back all answer "no". The danger style uses a 🗑 icon and the red button, labelled Delete unless `confirmLabel` says otherwise. These replace the browser's `confirm()` and `prompt()`. `useDialogOpen` is true while one is on screen, so other sheets (the What's new after an update) can wait for it.
+
+**`useSheetDrag.ts`.** Every bottom sheet (`Sheet`, `PickerSheet`, the session menu, dialogs) uses this hook. A touch that starts within the top 64 px of the sheet (the grip and title strip) drags it down. Releasing after more than 110 px, or faster than 0.5 px/ms with at least 30 px, slides it off and closes it after 160 ms; otherwise it springs back.
+
+**`Screens.tsx` primitives.** `ScreenShell` is the frame of every full screen: top bar with the Back button (`aria-label` "Back", calls `closeScreen()` or the screen's own `onBack`), the title, optional action buttons, then the body. `Sheet` is the tall bottom sheet used by every form (grip, title, content; backdrop tap, grip drag and Android Back close it). `useLoader(load, deps)` runs an async load, keeps `data`, `error`, `loading`, `reload` and `setData`, and reloads when `deps` change; only the latest load counts (an older one that answers late is dropped). A load that takes longer than `LOAD_LIMIT_MS` (20 s, `web/src/timelimit.ts` `timeLimit`, which rejects with a `TimeLimitError`) ends in the error "Aetherion didn’t answer in time.", so "Loading…" never stays; if its answer still comes later it fills the screen. `Status` shows the shared states: an error notice (`LoadError`: the error and, when the screen passes `onRetry`, a "Try again" button that calls `reload`; when the dashboard didn't answer at all, an error starting "Aetherion unreachable", also a "Setup check" link that opens the Setup check screen over the current one, whose Back returns there), "Loading…" while loading with nothing yet, or the screen's empty text (nothing when that is empty).
+
+**`Linked.tsx`.** `Linked` renders plain text with web addresses (`http(s)://`, `www.`) and `mailto:` addresses as links (`linkParts` in `web/src/text.ts`) that open through the `openExternal` bridge call, so outside the app in the default browser or mail app (a tap on a link stops the message bubble's own tap). It is used wherever plain text from Aetherion or the user is shown: tool cards and reasoning blocks in the chat, user and queued messages, approval and question sheets, subagent cards, diff lines (`DiffView`), text documents in the canvas, gallery and file browser, the scheduled-task prompt, and the error notices of hub screens and the gallery.
+
+**`theme.ts`.** See Appearance (3.15): `savedTheme`, `resolveTheme`, `applyTheme`, `setTheme`, `systemDark`. The default background is neutral `#0b0b0b`, OLED is black and Light is white; a linked skin overrides the effective Android bar colour.
+
+**`GlassSurface.tsx` — the Liquid Glass compatibility layer.** The neutral design language (GlinUI's lifted-face material, achromatic by default) is ported to the web in `web/src/styles.css` as the `--gl-*` and `--key-*` tokens, the `liquid-glass`, `liquid-pill`, `liquid-bubble-user`, `liquid-glass-chrome` and `liquid-gold-btn` classes, and the Material 3 Expressive motion. `GlassContainer` gives sibling panes one stacking/containing context (`isolation: isolate`, `contain: paint`) so they blur the same backdrop; its `spacing` becomes the `--lg-spacing` custom property. `GlassSurface` renders one pane with `variant` (`regular` / `prominent`), `tint` (`primary`/`secondary`/`tertiary`; every variant keeps the same lit ring, the skin's accent reaches only the sent bubble's 8% mix), `shape` (`capsule` / `rect` / `circle`, with an optional `radius`), and `interactive`, which uses only transform, opacity and border-radius transitions on the Material 3 spring curves. `unionId` + `namespace` name the pane's `view-transition-name` so two panes can morph into each other where the WebView supports view transitions; elsewhere the transform/opacity transition is the fallback. `setGlassMode('default' | 'tinted')` sets `data-glass-mode` on the app root; both modes use the neutral root tokens, which a linked skin overrides. The floor (`.ambient-stage` on `--gl-floor-1`, plus `.glass-grain`) is rendered once in `App.tsx`. The chat's scroll edge effects are the two `.chat-edge` scrims in `chat-wrap` (the list fades in under the header and above the composer, mirroring `scrollView.topEdgeEffect` / `bottomEdgeEffect`); they are scrims rather than a `mask` on `.chat` because a masked scroll container becomes a backdrop root and the glass inside it would stop blurring the floor. Applied to: the header, the user bubble, the tool card, the folded-run row, the request/approval sheet and the composer.
+
+**Hard UI rules (the owner rejected the alternatives):**
+- No native form controls (`<select>`, checkbox, radio, date or time inputs) and no browser `confirm()`, `prompt()` or `alert()`. Use `SelectRow` / `PickerSheet`, `SliderRow`, `Toggle` / `ToggleRow`, `Segmented` from `ui.tsx` and `confirmDialog` / `promptDialog` from `dialog.tsx`. The only native-looking inputs are text fields, the password field for keys and the hidden file input behind the Upload button.
+- All colours come from CSS variables, never hard-coded, because a Light theme exists (`data-theme="light"`).
+- No messaging-channel UI (Telegram and the like). The app is the only front end; the Keys and Advanced settings pages hide those fields.
+- Session list gestures stay as in 3.13: swipe right Archive, swipe left Delete with confirm, ⋮ menu, long-press-drag-release reorder with no mode or handles, drag into Pinned.
+- No "update Hermes" button: agent updates ship with an app release.
+- Store selectors must never return a fresh `[]` or `{}`; no periodic loop or wake lock without a bound.
+
+**File index for sections 3.13 to 3.20** (bare file names; all under `web/src/`, the screens and sheets in `components/`):
+| File | Role |
+|---|---|
+| `Drawer.tsx` | The drawer panel: profile switcher, New chat, tiles, search, hosts the session list |
+| `SessionList.tsx` | The chat list: groups, swipe rows, long-press-drag reorder, item menu, search hits, archive |
+| `chatorder.ts` | Pure ordering of the Chats list (`orderChats`, `recentIds`) |
+| `order.ts` | Pins and custom order per profile, in `localStorage` and mirrored to the plugin |
+| `Screens.tsx` | The hub and the Skills, Memory, Cron, Files and Projects screens, plus `ScreenShell`, `Sheet`, `useLoader`, `Status` |
+| `Settings.tsx` | The Settings screen and its pages, the model picker, key and option sheets |
+| `Bots.tsx` | The Bots screen and its sheets (create, bot, SOUL.md, rename) |
+| `Providers.tsx` | The provider list, provider sheet and own-endpoint sheet |
+| `HermesSettings.tsx` | Settings → Aetherion settings: the grouped Hermes options and the sheet that edits one |
+| `Connectors.tsx` | Settings → Connectors: MCP servers, the catalog, tools with a key and skill keys, with their sheets |
+| `Rotation.tsx` | Provider rotation: the fallback models list and a provider's keys and logins (credential pool) |
+| `providers.ts` | Pure provider catalog: merges Hermes's key list, sign-ins and saved endpoints into rows |
+| `Connect.tsx` | The device-code sign-in sheet and the Welcome (model step) body |
+| `SignIn.tsx` | The Claude sign-in sheet and the credential-pool sign-in check |
+| `Linked.tsx` | Text with tappable web addresses |
+| `Setup.tsx` | The Setup check screen, the first-run flow and its three step cards |
+| `setupflow.ts` | Pure setup logic: the ordered rows, the next step, installer progress parsing |
+| `statusrows.ts` | The Shizuku row of the Status sheet |
+| `timelimit.ts` | `timeLimit` and `LOAD_LIMIT_MS`: the 20 s bound `useLoader` puts on every screen's load (and the chat's model picker on its first answer) |
+| `Uninstall.tsx` | The Danger zone section, the uninstall sheet and its resume at start-up |
+| `uninstall.ts` | Pure uninstall logic and the shell calls |
+| `plugin-sync.ts` | Settings → About → Aetherion plugin: `pluginRow` (the state → value, sub, tap action; unit-tested), `updateAnswer`, the shell calls `pluginState` / `pluginUpdate`, and `usePluginState`, refreshed by `window.hermesPluginState()` |
+| `update.ts` | The in-app app-update check and install request |
+| `releasenotes.ts` | Pure version comparison (`isNewer`), the What's new sections of the changelog (`notesSince`), a section's one-line-per-change summary (`headlines`, `NotesGroup`), and what the after-update sheet does at a start (`afterUpdatePlan`, `isReleaseVersion`) |
+| `SttSettings.tsx` | Settings → Voice → Speech recognition: the phone's recogniser, the on-device model cards and Your own model |
+| `stt.ts` | The on-device model list from the shell (`listSttModels`, `stt-models` events), its actions, `fmtSize`, `chosenSttName`, `testSummary` |
+| `settings-search.ts` | Settings search: the list of everything in Settings and `searchSettings` (3.15) |
+| `flash.ts` | `findSettingsTarget` and `flashElement`: scroll to a Settings row and flash it |
+| `hermes-update.ts` | The phone's Hermes version and its match with the version the app was made for |
+| `theme.ts` | The four themes and how they reach the page and Android |
+| `glass-settings.ts` | Settings → Appearance → Glass & motion: `GlassIntensity` (`refraction`, `reflection`, `motion`, 0–2), `GLASS_PRESETS` (Calm, Glassy, Liquid), `presetOf`, `loadGlassIntensity` / `saveGlassIntensity` (`hm.glass`), `normalizeGlassIntensity`, and `applyGlassIntensity` (writes the `--gl-refraction`, `--gl-reflection` and `--gl-motion` tokens; under reduced motion `--gl-motion` stays 1) |
+| `GlassSurface.tsx` | The Liquid Glass compatibility layer: `GlassContainer`, `GlassSurface`, `setGlassMode` |
+| `ui.tsx` | Sections, rows, switches, pickers, sliders, segmented control, `Collapse`, `Chevron` |
+| `dialog.tsx` | `confirmDialog`, `promptDialog` and their host |
+| `useSheetDrag.ts` | Drag-down-to-close for bottom sheets |

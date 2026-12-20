@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.omarqaterge.hermesmobile">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Confirm approvals with fingerprint (ApprovalLock, BiometricPrompt on API 28+); a normal permission -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Android 16 Live Updates: status-bar chip / Hyper Island while Hermes is working -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- Lets the app start Hermes inside Termux (needs allow-external-apps=true in Termux). -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- Settings → Uninstall Aetherion: Android's uninstall prompt for the helper apps and this app (normal permission). -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Phone data for the agent (Settings → Phone data for the agent): read-only, each asked for only when its switch is turned on,
+         never at start-up or by Setup. No write, send or fine-location permission, and not READ_MEDIA_VISUAL_USER_SELECTED. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Battery: a partial wake lock only while Hermes works, and an alarm that wakes the phone for a due cron job. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Setup check: the "let it run in the background" prompt (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Settings → App update: hands the downloaded release APK to the system installer (you confirm each update). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Setup flow: lets Shizuku's server tell this app it is running (see ShizukuProvider). Only listed: no prompt, nothing is requested from Shizuku. -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- Shizuku starts by itself (ShizukuKeeper): turns Wireless debugging on to restart Shizuku, and off again afterwards.
+         A development permission: never asked for, only granted by the installer (adb / Shizuku's shell `pm grant`). -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- ShizukuKeeper: is the phone on Wi-Fi, and one callback for when it gets there (normal permission). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <queries>
+        <package android:name="com.termux" />
+        <!-- Setup check: Hermes's access to the phone (Termux:API commands, Shizuku's shell). -->
+        <package android:name="com.termux.api" />
+        <package android:name="moe.shizuku.privileged.api" />
+        <!-- App-first setup: is Termux:Boot installed / opened once. -->
+        <package android:name="com.termux.boot" />
+        <!-- Setup: the Autostart step finds this phone maker's Autostart page (Autostart.java's table). -->
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.hihonor.systemmanager" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oppo.safe" />
+        <package android:name="com.oneplus.security" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.asus.mobilemanager" />
+        <package android:name="com.meizu.safe" />
+        <package android:name="com.letv.android.letvsafe" />
+        <package android:name="com.transsion.phonemaster" />
+        <!-- Voice: bind the system text-to-speech and speech-recognition services (package visibility). -->
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <!-- Lets the text-selection menu list other apps' "Speak", "Translate"… (PROCESS_TEXT). -->
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".AetherionApp"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@style/HermesTheme"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:allowBackup="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:requireContentUriPermissionFromCaller="read"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+            <!-- Phone assistant: once Aetherion is picked as the digital assistant app, the assist gesture
+                 (long-press power / corner swipe) or a headset's voice button opens it in Live mode. -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- "Share to Hermes": text, links, photos, PDFs and other files from any app. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <!-- The question chip's answer box; not over the lock screen, so Android asks for the unlock first. -->
+        <activity
+            android:name=".AnswerBox"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"
+            android:windowSoftInputMode="adjustResize|stateVisible" />
+        <!-- Native AGSL liquid-glass laboratory: GPU refraction, dispersion and ocular reflections. Launched ad hoc. -->
+        <activity
+            android:name=".GlassLab"
+            android:exported="false"
+            android:label="Liquid Glass Lab" />
+        <!-- Device smoke test for the reusable native liquid-glass components. -->
+        <activity
+            android:name=".LiquidDemo"
+            android:exported="false"
+            android:label="Liquid Components" />
+        <!-- P0 of the native redesign: the chat screen, drawn with the liquid-glass components over the gateway. -->
+        <activity
+            android:name=".NativeChat"
+            android:exported="true"
+            android:label="Aetherion"
+            android:windowSoftInputMode="adjustResize" />
+        <service
+            android:name=".HermesService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Pinned status of the on-device Aetherion agent and delivery of its notifications" />
+        </service>
+        <!-- On-device speech models are first loaded here, in a process of their own (LocalStt.probe): a model file the
+             speech engine can't run ends only this process, not the app. -->
+        <service
+            android:name=".SttProbe"
+            android:exported="false"
+            android:process=":sttprobe" />
+        <!-- The camera app writes a photo here through a one-off URI grant (composer → Camera). -->
+        <provider
+            android:name=".CameraProvider"
+            android:authorities="com.omarqaterge.hermesmobile.camera"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <!-- Shizuku's server calls this when it starts (and when this process starts while it runs): "is Shizuku running" for the setup flow. -->
+        <provider
+            android:name=".ShizukuProvider"
+            android:authorities="com.omarqaterge.hermesmobile.shizuku"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <receiver android:name=".WakeReceiver" android:exported="false" />
+        <receiver android:name=".StartReceiver" android:exported="true" />
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

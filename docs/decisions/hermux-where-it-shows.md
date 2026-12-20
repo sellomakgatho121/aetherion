@@ -1,0 +1,34 @@
+# Where the name Aetherion replaces Hermes
+
+**Decided:** 2026-11-02, by the owner.
+
+The app is Aetherion. The owner reviewed the places where the name was a judgement call and chose Aetherion for these, even
+where the text describes what the agent does, so people meet one name there.
+
+**So:**
+- Every notification says Aetherion: titles, text, fallback titles, the reply field, channel descriptions and the
+  read-aloud player.
+- Settings' section and the "Uninstall Aetherion" row, sheet and prompt say Aetherion, and so do the drawer tile and the page
+  it opens.
+- ~~Other text about the agent still says Hermes for now ("Hermes is thinking", "Hermes settings", "Message Hermes").~~
+  Replaced on 2026-11-02, see below.
+
+**Changed 2026-11-02, by the owner:** people see only Aetherion in the app. Every on-screen mention of the agent says
+Aetherion too ("Aetherion is thinking", "Aetherion settings", "Message Aetherion", "Give Aetherion full access?"), and so do the
+Android strings, the plugin's messages that reach the app or a chat, and the phone scripts' output shown in the app or
+in Termux.
+
+**So:**
+- New on-screen text says Aetherion, never Hermes.
+- Hermes stays only where people don't read it as the app's name, or where Aetherion would be untrue: code identifiers,
+  file, class and folder names, the package ID, `localStorage` keys, bridge method names, paths such as
+  `/root/.hermes`, the `hermes` command, the plugin folder `hermes-mobile`, the build output `android/build/hermes-mobile.apk` (releases also carry it as `aetherion.apk` since 2026-11-03: [aetherion-name-update-path.md](aetherion-name-update-path.md)), the
+  update address checks ([aetherion-name-update-path.md](aetherion-name-update-path.md)), credits and links to the upstream
+  project, and the instruction to install Hermes Agent itself.
+- ~~The phone folder `Pictures/Hermes` keeps its name.~~ Changed 2026-11-02, by the owner ("move it"): Save puts
+  pictures in `Pictures/Aetherion`, and on Android 11+ the app moves the pictures it saved itself there from
+  `Pictures/Hermes`. On Android 10 (its move could overwrite a picture with the same name), and for any it can't
+  move, they stay where they were.
+- ~~The old name in README's top picture and the released sections of CHANGELOG.md stay until the interface redo.~~
+  Changed 2026-11-03, by the owner: the README images are retaken with the new name now. The released sections of
+  CHANGELOG.md stay as history.

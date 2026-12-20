@@ -1,0 +1,700 @@
+// The canvas panel: documents beside the chat that Hermes writes and you read, edit, run and keep.
+import { useEffect, useRef, useState } from 'react'
+import { copyText, haptic, openExternal, shareText as nativeShare } from '../bridge'
+import { sendPrompt, errText } from '../gateway'
+import { toast } from '../store'
+import { confirmDialog, promptDialog } from '../dialog'
+import { useBackHandler } from '../backstack'
+import { api } from '../api'
+import {
+  closeCanvas,
+  closeDoc,
+  createDoc,
+  editDoc,
+  flushSave,
+  getVersion,
+  keepMine,
+  lineDiff,
+  loadDoc,
+  renameDoc,
+  restoreVersion,
+  saveToFile,
+  selectDoc,
+  setCanvasSize,
+  setMode,
+  takeTheirs,
+  unsavedFor,
+  useCanvas,
+  type Doc,
+  type DocMeta,
+  type DocType
+} from '../canvas'
+import { DocView } from './DocView'
+import { DiffView } from './Diff'
+import { Row, Section } from './ui'
+import { setState, useStore } from '../store'
+import { useSheetDrag } from './useSheetDrag'
+import { Spinner } from './Spinner'
+import { DOCK, claimEdge, dividerStart, dragCancel, dragEnd, dragTo, dragging, nudgeSplit, resetSplit, useDock, useSplitPercent } from '../splitview'
+import { openChatCanvas } from '../swipe'
+
+export const TYPE_ICON: Record<DocType, string> = { markdown: '📝', html: '🌐', code: '💻', text: '📄', json: '{ }', csv: '▦', svg: '🖼', mermaid: '⛓' }
+const EXT: Record<DocType, string> = { markdown: 'md', html: 'html', code: 'txt', text: 'txt', json: 'json', csv: 'csv', svg: 'svg', mermaid: 'mmd' }
+const CODE_EXT: Record<string, string> = { python: 'py', javascript: 'js', typescript: 'ts', bash: 'sh', rust: 'rs', go: 'go', java: 'java', kotlin: 'kt', c: 'c', cpp: 'cpp', css: 'css', sql: 'sql', yaml: 'yml' }
+
+const ago = (t: number) => {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - t))
+  return s < 10 ? 'just now' : s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`
+}
+
+// ── content renderers ────────────────────────────────────────
+
+// ── editor ───────────────────────────────────────────────────
+
+type Wrap = { pre: string; post?: string; block?: boolean; ph?: string }
+const SHORTCUTS: Array<{ label: string; title: string; w: Wrap }> = [
+  { label: 'B', title: 'Bold', w: { pre: '**', post: '**', ph: 'bold' } },
+  { label: 'I', title: 'Italic', w: { pre: '_', post: '_', ph: 'italic' } },
+  { label: 'H', title: 'Heading', w: { pre: '## ', block: true, ph: 'Heading' } },
+  { label: '•', title: 'Bullet list', w: { pre: '- ', block: true, ph: 'item' } },
+  { label: '☑', title: 'Checklist', w: { pre: '- [ ] ', block: true, ph: 'task' } },
+  { label: '“', title: 'Quote', w: { pre: '> ', block: true, ph: 'quote' } },
+  { label: '</>', title: 'Code', w: { pre: '`', post: '`', ph: 'code' } },
+  { label: '🔗', title: 'Link', w: { pre: '[', post: '](https://)', ph: 'text' } }
+]
+
+function Editor({ doc, onChange, onSelect }: { doc: Doc; onChange: (t: string) => void; onSelect: (s: string) => void }) {
+  const ta = useRef<HTMLTextAreaElement>(null)
+  const [text, setText] = useState(() => unsavedFor(doc.id) ?? doc.content)
+  const hist = useRef<{ stack: string[]; i: number }>({ stack: [text], i: 0 })
+  const last = useRef(0)
+  // Hermes (or a restore) replaced the text while you weren't typing: follow it.
+  useEffect(() => {
+    if (unsavedFor(doc.id) == null && doc.content !== text) {
+      setText(doc.content)
+      hist.current = { stack: [doc.content], i: 0 }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.rev])
+
+  const push = (t: string) => {
+    setText(t)
+    onChange(t)
+    const h = hist.current
+    const now = Date.now()
+    if (now - last.current < 700 && h.i === h.stack.length - 1 && h.stack.length > 1) h.stack[h.i] = t // group fast typing
+    else {
+      h.stack = [...h.stack.slice(0, h.i + 1), t].slice(-100)
+      h.i = h.stack.length - 1
+    }
+    last.current = now
+  }
+  const step = (d: number) => {
+    const h = hist.current
+    const i = h.i + d
+    if (i < 0 || i >= h.stack.length) return
+    h.i = i
+    setText(h.stack[i])
+    onChange(h.stack[i])
+  }
+  const wrap = (w: Wrap) => {
+    const el = ta.current
+    if (!el) return
+    const { selectionStart: a, selectionEnd: b } = el
+    const sel = text.slice(a, b) || w.ph || ''
+    let out: string
+    let caret: number
+    if (w.block) {
+      const start = text.lastIndexOf('\n', a - 1) + 1
+      const lines = (text.slice(a, b) || w.ph || '').split('\n').map(l => w.pre + l).join('\n')
+      out = text.slice(0, start) + lines + text.slice(Math.max(b, start))
+      caret = start + lines.length
+    } else {
+      out = text.slice(0, a) + w.pre + sel + (w.post || '') + text.slice(b)
+      caret = a + w.pre.length + sel.length
+    }
+    push(out)
+    requestAnimationFrame(() => {
+      el.focus()
+      el.setSelectionRange(caret, caret)
+    })
+  }
+  const md = doc.type === 'markdown'
+  return (
+    <div className="editor">
+      <div className="editor-bar">
+        <button onClick={() => step(-1)} aria-label="Undo" disabled={hist.current.i === 0}>
+          ↶
+        </button>
+        <button onClick={() => step(1)} aria-label="Redo" disabled={hist.current.i >= hist.current.stack.length - 1}>
+          ↷
+        </button>
+        {md && <span className="editor-sep" />}
+        {md && SHORTCUTS.map(s => (
+          <button key={s.title} title={s.title} aria-label={s.title} className="fmt" onClick={() => wrap(s.w)}>
+            {s.label}
+          </button>
+        ))}
+      </div>
+      <textarea
+        ref={ta}
+        className={`editor-text${md ? '' : ' mono'}`}
+        value={text}
+        spellCheck={md}
+        autoCapitalize={md ? 'sentences' : 'none'}
+        autoCorrect={md ? 'on' : 'off'}
+        onChange={e => push(e.target.value)}
+        onSelect={e => {
+          const t = e.currentTarget
+          onSelect(t.selectionStart !== t.selectionEnd ? t.value.slice(t.selectionStart, t.selectionEnd) : '')
+        }}
+      />
+    </div>
+  )
+}
+
+// ── history ──────────────────────────────────────────────────
+
+function HistorySheet({ doc, onClose }: { doc: Doc; onClose: () => void }) {
+  const drag = useSheetDrag(onClose)
+  useBackHandler(onClose)
+  const [open, setOpen] = useState<number | null>(null)
+  const [diff, setDiff] = useState('')
+  const versions = [...(doc.versions ?? [])].reverse()
+  const show = async (rev: number) => {
+    if (open === rev) return setOpen(null)
+    setOpen(rev)
+    setDiff('…')
+    try {
+      const v = await getVersion(doc.id, rev)
+      setDiff(lineDiff(v.content, doc.content))
+    } catch (e) {
+      setDiff(errText(e))
+    }
+  }
+  return (
+    <div className="sheet-backdrop picker-backdrop" onClick={onClose}>
+      <div className="sheet picker" role="dialog" ref={drag.ref} {...drag.bind} onClick={e => e.stopPropagation()}>
+        <div className="sheet-grip" />
+        <div className="sheet-title">Version history</div>
+        <div className="picker-list">
+          {versions.map(v => (
+            <div key={v.rev} className="ver">
+              <button className="ver-head" onClick={() => void show(v.rev)}>
+                <span className={`by by-${v.by}`}>{v.by === 'agent' ? 'Aetherion' : 'You'}</span>
+                <span className="set-text">
+                  <span className="set-title">
+                    Version {v.rev}
+                    {v.rev === doc.rev ? ' · current' : ''}
+                  </span>
+                  <span className="set-sub">
+                    {ago(v.at)}
+                    {v.note ? ` · ${v.note}` : ''}
+                  </span>
+                </span>
+                <span className="set-chev">{open === v.rev ? '⌄' : '›'}</span>
+              </button>
+              {open === v.rev && (
+                <div className="ver-body">
+                  <div className="dim small">Changes from this version to the current one</div>
+                  <DiffView text={diff} />
+                  {v.rev !== doc.rev && (
+                    <button
+                      className="btn primary block"
+                      onClick={() =>
+                        void confirmDialog({ title: `Restore version ${v.rev}?`, message: 'The current text is kept in the history, so you can come back.', confirmLabel: 'Restore' }).then(ok => {
+                          if (!ok) return
+                          void restoreVersion(doc.id, v.rev)
+                          onClose()
+                        })
+                      }
+                    >
+                      Restore this version
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── menus ────────────────────────────────────────────────────
+
+const NEW_TYPES: Array<{ type: DocType; label: string; sub: string; lang?: string }> = [
+  { type: 'markdown', label: 'Notes / document', sub: 'Markdown with a live preview' },
+  { type: 'html', label: 'Web page', sub: 'HTML you can run right here' },
+  { type: 'code', label: 'Code', sub: 'A source file', lang: 'python' },
+  { type: 'text', label: 'Plain text', sub: 'Just text' }
+]
+
+export function Sheetish({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const drag = useSheetDrag(onClose)
+  useBackHandler(onClose)
+  return (
+    <div className="sheet-backdrop picker-backdrop" onClick={onClose}>
+      <div className="sheet picker" role="dialog" ref={drag.ref} {...drag.bind} onClick={e => e.stopPropagation()}>
+        <div className="sheet-grip" />
+        <div className="sheet-title">{title}</div>
+        <div className="picker-list">{children}</div>
+      </div>
+    </div>
+  )
+}
+
+function ext(doc: Doc): string {
+  return doc.type === 'code' ? CODE_EXT[doc.lang] || 'txt' : EXT[doc.type]
+}
+
+/** Write a copy into the phone's Downloads folder. */
+async function exportCopy(doc: Doc, text: string): Promise<void> {
+  const name = `${doc.title.replace(/[^\w.\- ]+/g, '').trim().replace(/\s+/g, '_') || 'canvas'}.${ext(doc)}`
+  const bytes = new TextEncoder().encode(text)
+  let bin = ''
+  bytes.forEach(b => (bin += String.fromCharCode(b)))
+  try {
+    await api('POST', '/api/files/upload', { path: `/sdcard/Download/${name}`, data_url: `data:text/plain;base64,${btoa(bin)}`, overwrite: true }, { profile: false })
+    toast(`Saved to Downloads/${name}`)
+  } catch (e) {
+    toast(errText(e), 'error')
+  }
+}
+
+function shareText(title: string, text: string): void {
+  if (!nativeShare(title, text)) toast('Copied (sharing works in the phone app)')
+}
+
+function DocMenu({ doc, text, onClose, onHistory }: { doc: Doc; text: string; onClose: () => void; onHistory: () => void }) {
+  const run = (fn: () => void) => () => {
+    haptic()
+    onClose()
+    fn()
+  }
+  return (
+    <Sheetish title={doc.title} onClose={onClose}>
+      <Section>
+        <Row icon="✏️" tone="gold" title="Rename" onClick={run(() => void promptDialog({ title: 'Rename document', value: doc.title, placeholder: 'Title', confirmLabel: 'Rename' }).then(t => t && void renameDoc(doc.id, t)))} />
+        <Row icon="🕘" tone="blue" title="Version history" sub={`${doc.rev} version${doc.rev === 1 ? '' : 's'}`} chevron onClick={run(onHistory)} />
+      </Section>
+      <Section title="Share and save">
+        <Row icon="⧉" tone="teal" title="Copy" onClick={run(() => void copyText(text).then(() => toast('Copied')))} />
+        <Row icon="↗" tone="green" title="Share…" onClick={run(() => shareText(doc.title, text))} />
+        <Row icon="⬇" tone="purple" title={`Save a copy to Downloads`} sub={`${doc.title}.${ext(doc)}`} onClick={run(() => void exportCopy(doc, text))} />
+        {doc.path && <Row icon="💾" tone="gold" title="Save to the original file" sub={doc.path} onClick={run(() => void saveToFile(doc.id))} />}
+      </Section>
+      <Section>
+        <Row icon="📂" tone="blue" title="Open a file from the phone…" sub="Pick a text file in Files, then “Open in canvas”" chevron onClick={run(() => { closeCanvas(); setState({ screen: 'files' }) })} />
+        <Row icon="🗑" danger title="Close this document" onClick={run(() => void confirmDialog({ title: `Close “${doc.title}”?`, message: 'It is removed from the canvas, with its history. A saved file on the phone is not touched.', confirmLabel: 'Close', danger: true }).then(ok => ok && void closeDoc(doc.id)))} />
+      </Section>
+    </Sheetish>
+  )
+}
+
+function NewDocMenu({ onClose }: { onClose: () => void }) {
+  return (
+    <Sheetish title="New document" onClose={onClose}>
+      <Section>
+        {NEW_TYPES.map(t => (
+          <Row
+            key={t.type}
+            icon={TYPE_ICON[t.type]}
+            tone="gold"
+            title={t.label}
+            sub={t.sub}
+            chevron
+            onClick={() => {
+              onClose()
+              void promptDialog({ title: `New ${t.label.toLowerCase()}`, placeholder: 'Title', confirmLabel: 'Create' }).then(title => {
+                if (title) void createDoc(title, '', t.type, t.lang || '').then(d => d && setMode(d.id, 'edit'))
+              })
+            }}
+          />
+        ))}
+      </Section>
+    </Sheetish>
+  )
+}
+
+// ── the panel ────────────────────────────────────────────────
+
+const ACTIONS: Array<[string, string]> = [
+  ['Rewrite', 'Rewrite this so it is clearer.'],
+  ['Shorter', 'Make this shorter.'],
+  ['Longer', 'Expand this with more detail.'],
+  ['Fix', 'Fix any mistakes in this (spelling, grammar or bugs).'],
+  ['Explain', 'Explain this to me in the chat (do not change the document).']
+]
+
+function useElapsed(since: number): number {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  return Math.max(0, Math.round((now - since) / 1000))
+}
+
+function WritingBanner({ since }: { since: number }) {
+  const secs = useElapsed(since)
+  return (
+    <div className="canvas-writing-bar" role="status">
+      <Spinner small /> Aetherion is rewriting this document… {secs}s
+    </div>
+  )
+}
+
+/** While Hermes writes a new document: its title and text once the call starts, skeleton lines until then. */
+function CanvasWriting({ since, title, preview }: { since: number; title?: string; preview?: string }) {
+  const secs = useElapsed(since)
+  return (
+    <div className="canvas-writing" role="status" aria-live="polite">
+      <div className="canvas-writing-bar">
+        <Spinner small />
+        <span>
+          {preview != null ? 'Saving' : 'Aetherion is writing'} {title ? <b>“{title}”</b> : 'a document'}… {secs}s
+        </span>
+      </div>
+      {preview != null ? (
+        <pre className="canvas-writing-preview">{preview.length > 40000 ? preview.slice(0, 40000) + '\n…' : preview}</pre>
+      ) : (
+        <div className="canvas-skeleton" aria-hidden="true">
+          {[92, 78, 85, 40, 88, 70, 95, 55].map((w, i) => (
+            <span key={i} style={{ width: `${w}%`, animationDelay: `${i * 0.12}s` }} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Re-render every 30 s so "2 min ago" stays true. Bounded: only while the panel is open, no renders while hidden. */
+function useAgoTick(on: boolean): void {
+  const [, set] = useState(0)
+  useEffect(() => {
+    if (!on) return
+    const t = setInterval(() => !document.hidden && set(n => n + 1), 30_000)
+    return () => clearInterval(t)
+  }, [on])
+}
+
+/** Wide screens: the divider between the chat and the canvas column. Drag it to share the width (splitview.ts); past
+ * 85 % the canvas goes full screen, under 20 % it closes. Arrow keys move it, a double-tap resets it. */
+function SplitHandle() {
+  const dock = useDock()
+  const pct = useSplitPercent()
+  if (!dock) return null
+  return (
+    <div
+      className="canvas-split"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the canvas"
+      aria-valuemin={20}
+      aria-valuemax={85}
+      aria-valuenow={pct ?? undefined}
+      tabIndex={0}
+      onPointerDown={e => {
+        if (e.button !== 0) return
+        e.preventDefault()
+        e.currentTarget.setPointerCapture(e.pointerId)
+        dividerStart(e.clientX)
+      }}
+      onPointerMove={e => dragging() && dragTo(e.clientX)}
+      onPointerUp={() => dragEnd()}
+      onPointerCancel={() => dragCancel()}
+      onDoubleClick={() => resetSplit()}
+      onKeyDown={e => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault()
+          nudgeSplit(e.key === 'ArrowLeft' ? 0.05 : -0.05)
+        }
+      }}
+    >
+      <span className="canvas-split-grip" />
+      <span className="canvas-split-hint hint-max">Full screen</span>
+      <span className="canvas-split-hint hint-close">Close</span>
+    </div>
+  )
+}
+
+/** Wide screens, canvas closed, a chat on screen: a slim tab at the right edge. Tap it, or swipe in from the right
+ * edge (swipe.ts), to bring the canvas in. While it shows, the Android shell keeps its Back gesture off that strip. */
+export function CanvasPull() {
+  const dock = useDock()
+  const open = useCanvas(s => s.open)
+  const show = useStore(s => dock && !open && Boolean(s.active || s.opening) && !s.drawer && !s.screen && !s.sheet)
+  useEffect(() => {
+    claimEdge(show)
+    return () => claimEdge(false)
+  }, [show])
+  if (!dock) return null
+  // Hidden, not removed: a pull that started on the tab keeps sending its touch events to it, and a removed element's
+  // events no longer reach the document listener in swipe.ts.
+  return (
+    <button className={`canvas-pull${show ? '' : ' off'}`} aria-label="Open the canvas" aria-hidden={!show} tabIndex={show ? 0 : -1} onClick={() => openChatCanvas()}>
+      <span className="canvas-pull-grip" />
+    </button>
+  )
+}
+
+export function CanvasPanel() {
+  const open = useCanvas(s => s.open)
+  useAgoTick(open)
+  const size = useCanvas(s => s.size)
+  const docs = useCanvas(s => s.docs)
+  const activeId = useCanvas(s => s.active)
+  const loaded = useCanvas(s => s.loaded)
+  const modes = useCanvas(s => s.mode)
+  const save = useCanvas(s => s.save)
+  const remote = useCanvas(s => s.remote)
+  const writing = useCanvas(s => s.writing)
+  const listLoading = useCanvas(s => s.loading)
+  const [menu, setMenu] = useState<null | 'doc' | 'new' | 'history'>(null)
+  const [sel, setSel] = useState('')
+  const [ask, setAsk] = useState('')
+  const [net, setNet] = useState<Record<string, boolean>>({})
+  const body = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ x: number; y: number; dx: number; lastX: number; lastT: number; v: number; on: boolean } | null>(null)
+  const panel = useRef<HTMLDivElement>(null)
+
+  const meta: DocMeta | undefined = docs.find(d => d.id === activeId)
+  const doc = activeId ? loaded[activeId] : undefined
+  const mode = (activeId && modes[activeId]) || 'view'
+
+  // Wide screens put the open canvas in a column beside the chat (styles.css, html[data-canvas]).
+  useEffect(() => {
+    document.documentElement.dataset.canvas = open ? size : ''
+  }, [open, size])
+  useBackHandler(() => (size === 'max' ? setCanvasSize('side') : closeCanvas()), open && menu === null)
+  useEffect(() => {
+    if (open && activeId && !loaded[activeId]) void loadDoc(activeId)
+  }, [open, activeId, loaded])
+
+  // text selected in the preview → quick "ask Hermes" actions
+  useEffect(() => {
+    if (!open) return
+    const on = () => {
+      if (mode === 'edit') return
+      const s = window.getSelection()
+      const t = s && !s.isCollapsed && body.current && body.current.contains(s.anchorNode) ? s.toString().trim() : ''
+      setSel(t.length > 2 ? t : '')
+    }
+    document.addEventListener('selectionchange', on)
+    return () => document.removeEventListener('selectionchange', on)
+  }, [open, mode])
+  useEffect(() => setSel(''), [activeId, mode])
+
+  if (!open) return null
+  const text = doc ? unsavedFor(doc.id) ?? doc.content : ''
+
+  const send = (instruction: string, selection?: string) => {
+    if (!doc) return
+    const lead = `About the canvas document “${doc.title}” (id ${doc.id}).`
+    const msg = selection
+      ? `${lead} ${instruction}\n\nSelected text:\n"""\n${selection}\n"""\n\nUse the canvas tool: read the document, then patch or write the change.`
+      : `${lead} ${instruction}`
+    haptic()
+    void sendPrompt(msg).catch(e => toast(errText(e), 'error'))
+    setSel('')
+    window.getSelection()?.removeAllRanges()
+  }
+
+  /** Swipe right on the header (phones): the panel follows the finger; let go past 30 % of its width or with a quick
+   * flick and it closes, otherwise it slides back. The tab row scrolls sideways itself, so a swipe there only drags the
+   * panel when the row is at its start. Wide screens show a column with its own divider (`SplitHandle`) instead. */
+  const swipeProps = {
+    onTouchStart: (e: React.TouchEvent<HTMLElement>) => {
+      drag.current = null
+      if (DOCK.matches || e.touches.length !== 1 || !panel.current) return
+      const tabs = (e.target as Element).closest('.canvas-tabs')
+      if (tabs && tabs.scrollLeft > 1) return
+      const { clientX: x, clientY: y } = e.touches[0]
+      drag.current = { x, y, dx: 0, lastX: x, lastT: performance.now(), v: 0, on: false }
+    },
+    onTouchMove: (e: React.TouchEvent<HTMLElement>) => {
+      const d = drag.current
+      const el = panel.current
+      if (!d || !el || e.touches.length !== 1) return
+      const { clientX: x, clientY: y } = e.touches[0]
+      const dx = x - d.x
+      if (!d.on) {
+        if (Math.abs(dx) < 10 && Math.abs(y - d.y) < 10) return
+        // Leftwards scrolls the tabs, mostly vertical is not a close swipe.
+        if (dx <= 0 || Math.abs(y - d.y) > dx) {
+          drag.current = null
+          return
+        }
+        d.on = true
+      }
+      // Finger speed over the last stretch (≥ 10 ms, so two events in the same frame don't look like a flick).
+      const now = performance.now()
+      if (now - d.lastT >= 10) {
+        d.v = (x - d.lastX) / (now - d.lastT)
+        d.lastX = x
+        d.lastT = now
+      }
+      d.dx = Math.max(0, dx)
+      el.style.transition = 'none'
+      el.style.transform = `translateX(${d.dx}px)`
+    },
+    onTouchEnd: () => {
+      const d = drag.current
+      drag.current = null
+      const el = panel.current
+      if (!d || !d.on || !el) return
+      el.style.transition = ''
+      if (d.dx > el.offsetWidth * 0.3 || d.v > 0.5) {
+        el.style.transform = 'translateX(100%)'
+        window.setTimeout(() => closeCanvas(), 200)
+      } else el.style.transform = ''
+    },
+    onTouchCancel: () => {
+      drag.current = null
+      if (panel.current) {
+        panel.current.style.transition = ''
+        panel.current.style.transform = ''
+      }
+    }
+  }
+
+  return (
+    <>
+      <div ref={panel} className={`canvas-panel size-${size}`} role="dialog" aria-label="Canvas">
+        {size === 'side' && <SplitHandle />}
+        <div className="canvas-head" {...swipeProps}>
+          <div className="canvas-tabs">
+            {docs.map(d => (
+              <button key={d.id} className={`canvas-tab${d.id === activeId ? ' on' : ''}`} onClick={() => selectDoc(d.id)}>
+                <span aria-hidden="true">{TYPE_ICON[d.type]}</span>
+                <span className="canvas-tab-title">{d.title}</span>
+              </button>
+            ))}
+            <button className="canvas-tab add" aria-label="New document" onClick={() => setMenu('new')}>
+              ＋
+            </button>
+          </div>
+          <button className="canvas-x" aria-label="Close canvas" onClick={() => closeCanvas()}>
+            ✕
+          </button>
+        </div>
+
+        {writing && (!meta || !writing.docId || writing.docId !== meta.id) ? (
+          <CanvasWriting since={writing.since} title={writing.title} preview={writing.preview} />
+        ) : !meta && listLoading ? (
+          <div className="canvas-empty" aria-busy="true">
+            <Spinner small />
+            <div className="dim">Loading the canvas…</div>
+          </div>
+        ) : !meta ? (
+          <div className="canvas-empty">
+            <div className="canvas-empty-icon">🗒</div>
+            <div className="canvas-empty-title">Your canvas is empty</div>
+            <div className="dim">Ask Aetherion to write something here, or start your own.</div>
+            <button className="btn primary" onClick={() => setMenu('new')}>
+              New document
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="canvas-toolbar">
+              <div className="seg small">
+                <button
+                  className={mode === 'view' ? 'on' : ''}
+                  onClick={() => {
+                    void flushSave()
+                    setMode(meta.id, 'view')
+                  }}
+                >
+                  {meta.type === 'html' ? 'Run' : 'View'}
+                </button>
+                <button className={mode === 'edit' ? 'on' : ''} onClick={() => setMode(meta.id, 'edit')}>
+                  Edit
+                </button>
+              </div>
+              <span className={`save-state s-${save}`}>{save === 'saving' ? 'Saving…' : save === 'dirty' ? 'Unsaved' : save === 'saved' ? 'Saved ✓' : save === 'conflict' ? 'Conflict' : save === 'error' ? 'Not saved' : doc ? `${ago(doc.updated)}${doc.by === 'agent' ? ' · Aetherion' : doc.by === 'user' ? ' · You' : ''}` : ''}</span>
+              {meta.type === 'html' && mode === 'view' && (
+                <button className={`canvas-tool${net[meta.id] ? ' on' : ''}`} title="Allow the page to use the network" onClick={() => setNet(n => ({ ...n, [meta.id]: !n[meta.id] }))}>
+                  {net[meta.id] ? '🌐 Online' : '🚫 Offline'}
+                </button>
+              )}
+              <button className="canvas-tool" aria-label="Fill the whole screen" onClick={() => setCanvasSize('max')}>
+                ⛶
+              </button>
+              <button className="canvas-tool" aria-label="More" onClick={() => setMenu('doc')}>
+                ⋮
+              </button>
+            </div>
+
+            {writing && writing.docId === meta.id && <WritingBanner since={writing.since} />}
+            {remote === meta.id && (
+              <div className="canvas-banner">
+                <span>Aetherion changed this document while you were editing.</span>
+                <button onClick={() => void takeTheirs(meta.id)}>Use Aetherion’s</button>
+                <button onClick={() => void keepMine(meta.id)}>Keep mine</button>
+              </div>
+            )}
+
+            <div className="canvas-body" ref={body}>
+              {!doc ? (
+                <div className="dim pad">Loading…</div>
+              ) : mode === 'edit' ? (
+                <Editor key={doc.id} doc={doc} onChange={t => editDoc(doc.id, t)} onSelect={setSel} />
+              ) : (
+                <DocView type={doc.type} lang={doc.lang} title={doc.title} text={text} network={Boolean(net[doc.id])} />
+              )}
+            </div>
+
+            {sel && (
+              <div className="canvas-sel">
+                <span className="canvas-sel-label">Ask Aetherion about the selection</span>
+                <div className="canvas-chips">
+                  {ACTIONS.map(([label, instr]) => (
+                    <button key={label} onClick={() => send(instr, sel)}>
+                      {label}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() =>
+                      void promptDialog({ title: 'What should Aetherion do with it?', placeholder: 'e.g. make it more formal', confirmLabel: 'Send' }).then(t => t && send(t, sel))
+                    }
+                  >
+                    Other…
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mode !== 'edit' && (
+            <form
+              className="canvas-ask"
+              onSubmit={e => {
+                e.preventDefault()
+                if (!ask.trim()) return
+                send(ask.trim())
+                setAsk('')
+              }}
+            >
+              <input value={ask} onChange={e => setAsk(e.target.value)} placeholder={`Ask Aetherion to change “${meta.title}”…`} enterKeyHint="send" />
+              <button type="submit" className="canvas-send" aria-label="Send" disabled={!ask.trim()}>
+                ➤
+              </button>
+            </form>
+            )}
+          </>
+        )}
+      </div>
+      {size === 'max' && (
+        <button className="canvas-exit" aria-label="Exit full screen" onClick={() => setCanvasSize('side')}>
+          ⤓
+        </button>
+      )}
+      {menu === 'doc' && doc && <DocMenu doc={doc} text={text} onClose={() => setMenu(null)} onHistory={() => setMenu('history')} />}
+      {menu === 'history' && doc && <HistorySheet doc={doc} onClose={() => setMenu(null)} />}
+      {menu === 'new' && <NewDocMenu onClose={() => setMenu(null)} />}
+    </>
+  )
+}
+

@@ -1,0 +1,4 @@
+---
+rank: big
+---
+- **A native glass chat with real refraction and glass sliders.** Hermux now has a fully native chat screen drawn with the Liquid Glass material instead of the web view: a frosted glass top bar and composer, message bubbles and cards over a blurred, slowly drifting colour backdrop that bends and splits colour at the rim while the text stays sharp on top, failed turns shown as a warm glass card, and a Hermes skin that tints the glass through the accent. Settings → Appearance has a new **Glass & motion** section with Refraction, Reflection and Motion sliders (0–200 %) plus Calm, Glassy and Liquid presets; the native chat's Glass sheet carries the same three sliders and presets. Seen on a Galaxy S25 FE (Android 17): a real chat session opened in the native screen and showed its failed-turn cards, and the Glass sheet's sliders changed the glass live; the Appearance sliders pass their unit tests.

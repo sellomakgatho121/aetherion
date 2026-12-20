@@ -1,0 +1,4 @@
+---
+rank: normal
+---
+- **Keep native Termux installs working.** The phone installers now recognise `native` as a distro mode alongside `proot` and `chroot`: they never overwrite the native `hermes-debian` shim, never ask for a Debian rootfs, and never write a proot/chroot marker over a native one. `bootstrap.sh` skips the Debian and package sections in native mode and goes straight to phone access and the plugin. The supervisor has a native branch and reuses the Termux Hermes interpreter. The app keeper now doubles its wait (to at most 30 minutes) after repeated failed app starts, and `sshd` starts only when the user opts in. `phone-access.sh` no longer replaces a working `rish` (needed by Shizuku+), and `/root` paths from tools can be mapped to the Termux home. Verified on device: `phone/install.sh` ran fully native with no container created, the marker stayed `native`, the shim stayed native, and the dashboard answered after restart.

@@ -1,0 +1,12 @@
+node_modules/
+web/dist/
+android/build/
+android/assets/www/
+android/assets/phone/
+android/assets/stt/
+__pycache__/
+*.pyc
+.DS_Store
+*.keystore
+out/
+hermes-plugin/hermes-mobile/BUILD_STAMP

@@ -1,0 +1,9 @@
+{
+  "name": "hermes-mobile",
+  "label": "Aetherion",
+  "description": "Backend API for the Aetherion Android app (memory entries, always-on bots).",
+  "version": "1.0.0",
+  "tab": { "hidden": true },
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}

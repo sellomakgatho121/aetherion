@@ -1,0 +1,389 @@
+// The canvas panel: swipes, Back, wide screens.
+const path = require('path')
+const { WEB, sleep, check, fail, nativeShell } = require('../lib.cjs')
+
+module.exports = async t => {
+  const { browser, page } = t
+  // ── the canvas is a panel from the right: swipe left on the chat opens it, swipe right on its header / Back closes it ──
+  const cvp = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  cvp.on('pageerror', e => { console.log('PAGEERROR', e.message); fail() })
+  await cvp.addInitScript(() => localStorage.setItem('hm.lastSession', JSON.stringify({ id: 's-panel', profile: 'default' })))
+  await cvp.goto(WEB + '/')
+  await cvp.locator('.msg.assistant .hm-openui', { hasText: 'Swipe card' }).waitFor({ timeout: 15000 })
+  await cvp.locator('.msg.assistant pre').first().waitFor({ timeout: 5000 })
+  await cvp.locator('.msg.assistant table').first().waitFor({ timeout: 5000 })
+  // A synthetic touch swipe from (x, y at the element's middle) by dx/dy; the target is what is under the finger.
+  // x null = just inside the element's left edge.
+  const cswipe = (sel, x, dx, dy = 0) => cvp.evaluate(([sel, x, dx, dy]) => {
+    const r = document.querySelector(sel).getBoundingClientRect()
+    const y = r.top + Math.min(r.height / 2, 30)
+    if (x === null) x = r.left + 10
+    const el = document.elementFromPoint(x, y)
+    const mk = (type, px, py) => new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [new Touch({ identifier: 1, target: el, clientX: px, clientY: py })], changedTouches: [new Touch({ identifier: 1, target: el, clientX: px, clientY: py })] })
+    el.dispatchEvent(mk('touchstart', x, y))
+    el.dispatchEvent(mk('touchmove', x + dx / 2, y + dy / 2))
+    el.dispatchEvent(mk('touchmove', x + dx, y + dy))
+    el.dispatchEvent(mk('touchend', x + dx, y + dy))
+    return el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ').join('.') : '')
+  }, [sel, x, dx, dy])
+  const panelOpen = async () => (await cvp.locator('.canvas-panel').count()) === 1
+  for (const [sel, what] of [['.msg.assistant pre', 'a code block'], ['.msg.assistant table td', 'a table'], ['.msg.assistant .hm-openui', 'a card']]) {
+    await cvp.locator(sel).first().scrollIntoViewIfNeeded()
+    const on = await cswipe(sel, null, -100)
+    await sleep(300)
+    check(!(await panelOpen()), `a swipe left that starts on ${what} does not open the canvas (${on})`)
+  }
+  await cvp.locator('.msg.assistant p', { hasText: 'Plain words to swipe' }).scrollIntoViewIfNeeded()
+  await cswipe('.msg.assistant p', 300, -40)
+  await sleep(300)
+  check(!(await panelOpen()), 'a short swipe left does not open the canvas')
+  await cswipe('.msg.assistant p', 300, -220)
+  await cvp.locator('.canvas-panel').waitFor({ timeout: 2000 }).then(() => check(true, 'swipe left on a chat opens the canvas'), () => check(false, 'swipe left on a chat opens the canvas'))
+  if (await panelOpen()) {
+    await cvp.locator('.canvas-tab-title', { hasText: 'Side' }).waitFor({ timeout: 3000 }).catch(() => {})
+    check((await cvp.locator('.canvas-tab-title', { hasText: 'Side' }).count()) === 1, 'it is the chat\'s own canvas')
+    const look = await cvp.locator('.canvas-panel').evaluate(el => ({ cls: el.className, anim: getComputedStyle(el).animationName }))
+    check(/\bsize-side\b/.test(look.cls) && look.anim === 'canvas-in', `the panel slides in from the right (${look.cls}, ${look.anim})`)
+    await sleep(400) // let the slide-in end
+    const box = await cvp.locator('.canvas-panel').boundingBox()
+    check(box && Math.abs(box.x) <= 1 && Math.abs(box.x + box.width - 375) <= 1, `the panel covers the chat full width (${JSON.stringify(box)})`)
+    check((await cvp.locator('.canvas-grip').count()) === 0, 'no bottom-sheet grip any more')
+    // Editing keeps the panel as it is (no forced size change).
+    await cvp.locator('.canvas-toolbar .seg button', { hasText: 'Edit' }).click()
+    check(/\bsize-side\b/.test(await cvp.locator('.canvas-panel').getAttribute('class')), 'editing keeps the side panel')
+    await cvp.locator('.canvas-toolbar .seg button', { hasText: 'View' }).click()
+    // A short swipe right on the header snaps back; a long one closes the panel.
+    await cswipe('.canvas-head', 60, 50)
+    await sleep(450)
+    check(await panelOpen(), 'a short swipe right on the panel header leaves it open')
+    check(await cvp.locator('.canvas-panel').evaluate(el => !el.style.transform || el.style.transform === 'translateX(0px)'), 'and it snaps back')
+    await cswipe('.canvas-head', 60, 200)
+    await cvp.locator('.canvas-panel').waitFor({ state: 'detached', timeout: 2000 }).then(() => check(true, 'swipe right on the panel header closes it'), () => check(false, 'swipe right on the panel header closes it'))
+  }
+  // Back closes it; from fill-the-screen Back goes back to the panel first.
+  await cswipe('.msg.assistant p', 300, -220)
+  if (!(await cvp.locator('.canvas-panel').waitFor({ timeout: 2000 }).then(() => true, () => false))) await cvp.locator('.canvas-btn').click()
+  await cvp.getByRole('button', { name: 'Fill the whole screen' }).click()
+  check((await cvp.locator('.canvas-panel.size-max').count()) === 1, 'fill the whole screen still works')
+  await cvp.evaluate(() => window.hermesBack())
+  await sleep(200)
+  check((await cvp.locator('.canvas-panel.size-side').count()) === 1, 'Back from the whole screen returns to the panel')
+  await cvp.evaluate(() => window.hermesBack())
+  await cvp.locator('.canvas-panel').waitFor({ state: 'detached', timeout: 2000 }).then(() => check(true, 'Back closes the canvas panel'), () => check(false, 'Back closes the canvas panel'))
+  // With the canvas closed, swipe right still opens the drawer.
+  await cswipe('.msg.assistant p', 60, 200)
+  await cvp.locator('.drawer.open').waitFor({ timeout: 2000 }).then(() => check(true, 'swipe right still opens the drawer with the canvas closed'), () => check(false, 'swipe right still opens the drawer with the canvas closed'))
+  await cvp.close()
+  // A REAL finger: CDP touch events (browser-generated, with the scroller's own touch handling), not dispatched ones.
+  for (const [sid, what] of [['s-panel', 'chat with a canvas'], ['s-5', 'chat without one']]) {
+    const rctx = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
+    const rp = await rctx.newPage()
+    await rp.addInitScript(id => localStorage.setItem('hm.lastSession', JSON.stringify({ id, profile: 'default' })), sid)
+    await rp.goto(WEB + '/')
+    await rp.locator('.msg.assistant').first().waitFor({ timeout: 15000 })
+    await sleep(500)
+    const cdp = await rctx.newCDPSession(rp)
+    const finger = async (x0, y0, dx, dy, steps = 12) => {
+      const pt = (x, y) => [{ x, y, id: 1 }]
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(x0, y0) })
+      for (let i = 1; i <= steps; i++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(x0 + (dx * i) / steps, y0 + (dy * i) / steps + (i % 3)) })
+        await sleep(16)
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    // Start the finger on plain text of a message when there is some (like reading), else on the chat itself.
+    const at = await rp.evaluate(() => {
+      const p = [...document.querySelectorAll('.msg.assistant p, .msg.user p, .msg .bubble')].find(e => e.textContent.trim().length > 5)
+      if (p) p.scrollIntoView({ block: 'center' })
+      const r = (p || document.querySelector('.chat')).getBoundingClientRect()
+      const x = Math.min(340, r.right - 10), y = r.top + Math.min(r.height / 2, 20)
+      const e = document.elementFromPoint(x, y)
+      return { x, y, on: e ? e.tagName + '.' + e.className : 'none', ws: (() => { const o = []; for (let n = e; n && n !== document.body; n = n.parentElement) if (n.scrollWidth > n.clientWidth + 2) o.push(n.tagName + '.' + n.className + ':' + getComputedStyle(n).overflowX); return o })() }
+    })
+    console.log(`  (real swipe starts on ${JSON.stringify(at)} in the ${what})`)
+    await finger(at.x, at.y, -240, 6)
+    await sleep(500)
+    check((await rp.locator('.canvas-panel').count()) === 1, `a real finger swiping left on a ${what} opens the canvas`)
+    await rctx.close()
+  }
+  // A chat whose text has long unbroken words (a URL, a path): the swipes must still work on plain text.
+  {
+    const rctx = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
+    const rp = await rctx.newPage()
+    await rp.addInitScript(() => localStorage.setItem('hm.lastSession', JSON.stringify({ id: 's-wide', profile: 'default' })))
+    await rp.goto(WEB + '/')
+    await rp.locator('.msg.assistant').first().waitFor({ timeout: 15000 })
+    await sleep(500)
+    const cdp = await rctx.newCDPSession(rp)
+    const finger = async (x0, y0, dx, dy, steps = 12) => {
+      const pt = (x, y) => [{ x, y, id: 1 }]
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(x0, y0) })
+      for (let i = 1; i <= steps; i++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(x0 + (dx * i) / steps, y0 + (dy * i) / steps + (i % 3)) })
+        await sleep(16)
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    const at = await rp.evaluate(() => {
+      const p = [...document.querySelectorAll('.msg.assistant p')][0]
+      p.scrollIntoView({ block: 'center' })
+      const r = p.getBoundingClientRect()
+      const x = 200, y = r.top + 8
+      const e = document.elementFromPoint(x, y)
+      const ws = []
+      for (let n = e; n && n !== document.body; n = n.parentElement) {
+        const cs = getComputedStyle(n)
+        if (n.scrollWidth > n.clientWidth + 2) ws.push(`${n.tagName}.${n.className} ${n.scrollWidth}>${n.clientWidth} x=${cs.overflowX} y=${cs.overflowY}`)
+      }
+      return { x, y, on: e.tagName + '.' + e.className, ws }
+    })
+    console.log(`  (wide chat: swipe starts on ${JSON.stringify(at)})`)
+    await finger(at.x, at.y, -240, 6)
+    await sleep(500)
+    check((await rp.locator('.canvas-panel').count()) === 1, 'a real finger swiping left on plain text opens the canvas in a chat with long unbroken words')
+    if (await rp.locator('.canvas-panel').count()) { await rp.evaluate(() => window.hermesBack()); await sleep(500) }
+    await finger(at.x - 100, at.y, 240, 6)
+    await sleep(500)
+    check((await rp.locator('.drawer.open').count()) === 1, 'a real finger swiping right on plain text opens the drawer in a chat with long unbroken words')
+    await rctx.close()
+  }
+  // Wide screens keep the canvas as a column beside the chat.
+  const cvw = await browser.newPage({ viewport: { width: 1100, height: 800 } })
+  await cvw.addInitScript(() => localStorage.setItem('hm.lastSession', JSON.stringify({ id: 's-panel', profile: 'default' })))
+  // The native shell (Settings → Uninstall Aetherion needs it), with setup complete so no setup flow takes over.
+  await cvw.addInitScript(s => { window.__setup = s }, { termux: true, runCommand: true, notifications: true, batteryApp: true, batteryTermux: true, startError: '', termuxApi: true, termuxBoot: true, shizuku: true })
+  await cvw.addInitScript(nativeShell)
+  await cvw.goto(WEB + '/')
+  await cvw.locator('.msg.assistant').first().waitFor({ timeout: 15000 })
+  await cvw.locator('.canvas-btn').click()
+  await cvw.locator('.canvas-panel').waitFor({ timeout: 3000 })
+  await sleep(400)
+  {
+    const b = await cvw.locator('.canvas-panel').boundingBox()
+    const mr = await cvw.locator('.app').evaluate(el => parseFloat(getComputedStyle(el).marginRight))
+    check(b && b.x > 400 && Math.abs(b.x + b.width - 1100) <= 1 && mr > 0 && Math.abs(mr - b.width) <= 2, `wide screen: the canvas is a column beside the chat (${JSON.stringify(b)}, chat margin ${mr})`)
+  }
+  await cvw.evaluate(() => window.hermesBack())
+  await cvw.locator('.canvas-panel').waitFor({ state: 'detached', timeout: 2000 }).catch(() => {})
+  // Wide screens: a sheet opened on a page (Settings → Uninstall Aetherion) covers the docked chat list, not under it.
+  {
+    const listX = async () => (await cvw.locator('.drawer').boundingBox())?.x ?? -9999
+    check((await listX()) >= 0, 'wide screen: the chat list is docked by default')
+    await cvw.locator('.nav-tile', { hasText: 'Settings' }).click()
+    await cvw.locator('.set-row', { hasText: 'Uninstall Aetherion' }).click()
+    const sh = cvw.locator('.sheet', { hasText: 'Uninstall Aetherion' }).last()
+    await sh.waitFor({ timeout: 3000 })
+    await sleep(300)
+    const top = await cvw.evaluate(() => {
+      const s = [...document.querySelectorAll('.sheet')].pop()
+      const r = s.getBoundingClientRect()
+      const el = document.elementFromPoint(r.left + 40, r.top + r.height / 2)
+      return { inSheet: Boolean(el && el.closest('.sheet')), left: r.left, width: r.width }
+    })
+    check(top.inSheet && top.left < 50, `wide screen: a page's sheet is on top of the docked chat list (${JSON.stringify(top)})`)
+    for (let i = 0; i < 4 && (await cvw.locator('.screen, .sheet').count()); i++) {
+      await cvw.evaluate(() => window.hermesBack())
+      await sleep(250)
+    }
+    // ☰ hides the list (the chat gets the whole width), the choice survives a reload, ☰ docks it again.
+    const menu = cvw.getByRole('button', { name: 'Hide chat list' })
+    await menu.waitFor({ timeout: 3000 }).then(() => check(true, 'wide screen: ☰ offers Hide chat list'), () => check(false, 'wide screen: ☰ offers Hide chat list'))
+    await menu.click()
+    await sleep(400)
+    const ml = await cvw.locator('.app').evaluate(el => parseFloat(getComputedStyle(el).marginLeft))
+    check((await listX()) < 0 && ml === 0, `wide screen: ☰ hides the chat list and the chat takes the width (list x ${await listX()}, margin ${ml})`)
+    await cvw.reload()
+    await cvw.locator('.msg.assistant').first().waitFor({ timeout: 15000 })
+    await sleep(300)
+    check((await listX()) < 0, 'wide screen: the hidden chat list stays hidden after a restart')
+    await cvw.getByRole('button', { name: 'Show chat list' }).click()
+    await sleep(400)
+    check((await listX()) >= 0, 'wide screen: ☰ docks the chat list again')
+    // « at the top of the docked list hides it too.
+    await cvw.getByRole('button', { name: 'Hide the chat list' }).click()
+    await sleep(400)
+    check((await listX()) < 0 && (await cvw.locator('.drawer-backdrop.show').count()) === 0, 'wide screen: « hides the docked list, no backdrop left')
+    await cvw.evaluate(() => localStorage.removeItem('hm.sideHidden.v1'))
+  }
+  await cvw.close()
+
+  // Tablets: the canvas docks beside the chat from 700 px; the divider between them shares the width.
+  const tab = await browser.newPage({ viewport: { width: 800, height: 1280 } })
+  tab.on('pageerror', e => { console.log('PAGEERROR', e.message); fail() })
+  await tab.addInitScript(() => localStorage.setItem('hm.lastSession', JSON.stringify({ id: 's-panel', profile: 'default' })))
+  await tab.addInitScript(s => { window.__setup = s }, { termux: true, runCommand: true, notifications: true, batteryApp: true, batteryTermux: true, startError: '', termuxApi: true, termuxBoot: true, shizuku: true })
+  await tab.addInitScript(nativeShell)
+  await tab.goto(WEB + '/')
+  await tab.locator('.msg.assistant').first().waitFor({ timeout: 15000 })
+  await sleep(300)
+  {
+    const width = async () => (await tab.locator('.canvas-panel').boundingBox())?.width ?? 0
+    const chatW = () => tab.locator('.chat-wrap').evaluate(el => el.getBoundingClientRect().width)
+    check((await tab.locator('.canvas-pull').isVisible()) && (await tab.evaluate(() => window.__edgeGrab)) === true, 'tablet: the pull tab shows at the right edge and the shell keeps Back off it')
+    {
+      const r = await tab.evaluate(() => {
+        const s = document.createElement('div')
+        s.className = 'scrubber'
+        document.querySelector('.chat-wrap').appendChild(s)
+        const b = s.getBoundingClientRect()
+        s.remove()
+        return b.right
+      })
+      check(r <= 800 - 24, `tablet: the scrubber stays out of the edge strip (right ${r})`)
+    }
+    await tab.locator('.canvas-pull').click()
+    await tab.locator('.canvas-panel').waitFor({ timeout: 3000 })
+    await sleep(400)
+    const b = await tab.locator('.canvas-panel').boundingBox()
+    const mr = await tab.locator('.app').evaluate(el => parseFloat(getComputedStyle(el).marginRight))
+    check(b && b.x > 300 && Math.abs(b.x + b.width - 800) <= 1 && Math.abs(mr - b.width) <= 2, `tablet upright (800 px): tapping the pull tab opens the canvas as a column beside the chat (${JSON.stringify(b)})`)
+    check(!(await tab.locator('.canvas-pull').isVisible()) && (await tab.evaluate(() => window.__edgeGrab)) === false, 'tablet: the pull tab and the edge claim go while the canvas is open')
+    const grip = async () => {
+      const h = await tab.locator('.canvas-split').boundingBox()
+      return { x: h.x + h.width / 2, y: h.y + h.height / 2 }
+    }
+    const dragTo = async x => {
+      const g = await grip()
+      await tab.mouse.move(g.x, g.y)
+      await tab.mouse.down()
+      for (let i = 1; i <= 8; i++) await tab.mouse.move(g.x + ((x - g.x) * i) / 8, g.y)
+      await tab.mouse.up()
+      await sleep(400)
+    }
+    await dragTo(500)
+    check(Math.abs((await width()) - 300) <= 3, `tablet: dragging the divider resizes the canvas (${await width()})`)
+    const saved = await tab.evaluate(() => Number(localStorage.getItem('hm.canvasSplit.v1')))
+    check(Math.abs(saved - 0.375) < 0.02, `tablet: the width is kept as a share of the screen (${saved})`)
+    await dragTo(200)
+    check(Math.abs((await width()) - 460) <= 3 && (await chatW()) >= 339, `tablet: the chat keeps at least 340 px (canvas ${await width()}, chat ${await chatW()})`)
+    await tab.locator('.canvas-split').focus()
+    await tab.keyboard.press('ArrowRight')
+    await sleep(400)
+    check((await width()) < 460, `tablet: ArrowRight on the divider narrows the canvas (${await width()})`)
+    await tab.locator('.canvas-split').dblclick()
+    await sleep(400)
+    check((await tab.evaluate(() => localStorage.getItem('hm.canvasSplit.v1'))) === null && Math.abs((await width()) - 368) <= 3, `tablet: a double-tap on the divider resets the width (${await width()})`)
+    // Past 85 % the canvas goes full screen; under 20 % it closes. While dragging, the divider says which.
+    {
+      const g = await grip()
+      await tab.mouse.move(g.x, g.y)
+      await tab.mouse.down()
+      for (let i = 1; i <= 8; i++) await tab.mouse.move(g.x + ((40 - g.x) * i) / 8, g.y)
+      check(await tab.locator('.hint-max').isVisible(), 'tablet: dragging the divider far left shows "Full screen"')
+      await tab.mouse.up()
+      await sleep(400)
+    }
+    check((await tab.locator('.canvas-panel.size-max').count()) === 1, 'tablet: letting go past 85 % fills the screen')
+    await tab.getByRole('button', { name: 'Exit full screen' }).click()
+    await sleep(400)
+    await dragTo(780)
+    check((await tab.locator('.canvas-panel').count()) === 0, 'tablet: letting go under 20 % closes the canvas')
+    await tab.reload()
+    await tab.locator('.msg.assistant').first().waitFor({ timeout: 15000 })
+    await tab.getByRole('banner').getByRole('button', { name: 'Chat options' }).click()
+    await tab.locator('.sheet').first().waitFor({ timeout: 3000 })
+    check(!(await tab.locator('.canvas-pull').isVisible()), 'tablet: no pull tab while a sheet is open')
+  }
+  await tab.close()
+  // A real finger pulls the canvas in from the right edge (wide screen): it follows the finger and opens where it lets
+  // go; a quick flick opens it at the width it had last time.
+  {
+    const ectx = await browser.newContext({ viewport: { width: 1100, height: 800 }, hasTouch: true })
+    const ep = await ectx.newPage()
+    ep.on('pageerror', e => { console.log('PAGEERROR', e.message); fail() })
+    await ep.addInitScript(() => localStorage.setItem('hm.lastSession', JSON.stringify({ id: 's-panel', profile: 'default' })))
+    await ep.goto(WEB + '/')
+    await ep.locator('.msg.assistant').first().waitFor({ timeout: 15000 })
+    await sleep(400)
+    const cdp = await ectx.newCDPSession(ep)
+    const finger = async (x0, y0, dx, steps, wait) => {
+      const pt = x => [{ x, y: y0, id: 1 }]
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(x0) })
+      for (let i = 1; i <= steps; i++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(x0 + (dx * i) / steps) })
+        await sleep(wait)
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await sleep(500)
+    }
+    const width = async () => (await ep.locator('.canvas-panel').boundingBox())?.width ?? 0
+    await finger(1095, 300, -400, 40, 40)
+    check((await ep.locator('.canvas-panel').count()) === 1 && Math.abs((await width()) - 405) <= 8, `wide screen: a slow pull from the right edge opens the canvas where the finger lets go (${await width()})`)
+    const kept = await width()
+    await ep.getByRole('button', { name: 'Close canvas' }).click()
+    await sleep(300)
+    await finger(1095, 300, -120, 4, 16)
+    check((await ep.locator('.canvas-panel').count()) === 1 && Math.abs((await width()) - kept) <= 3, `wide screen: a flick from the right edge opens the canvas at its last width (${await width()} vs ${kept})`)
+    await ep.getByRole('button', { name: 'Close canvas' }).click()
+    await sleep(300)
+    await finger(1095, 300, -60, 12, 40)
+    check((await ep.locator('.canvas-panel').count()) === 0, 'wide screen: a short slow pull from the edge leaves the canvas closed')
+    await ectx.close()
+  }
+  // Phones keep the full-width panel: no divider, no pull tab.
+  {
+    const pp = await browser.newPage({ viewport: { width: 375, height: 812 } })
+    await pp.addInitScript(() => localStorage.setItem('hm.lastSession', JSON.stringify({ id: 's-panel', profile: 'default' })))
+    await pp.goto(WEB + '/')
+    await pp.locator('.msg.assistant').first().waitFor({ timeout: 15000 })
+    check((await pp.locator('.canvas-pull').count()) === 0, 'phone: no pull tab')
+    await pp.locator('.canvas-btn').click()
+    await pp.locator('.canvas-panel').waitFor({ timeout: 3000 })
+    await sleep(300)
+    const b = await pp.locator('.canvas-panel').boundingBox()
+    check(b && b.width >= 374 && (await pp.locator('.canvas-split').count()) === 0, `phone: the canvas still covers the chat, no divider (${JSON.stringify(b)})`)
+    await pp.close()
+  }
+
+  // A swipe left on the empty new-chat screen does what the canvas button does there: starts the chat, opens its canvas.
+  {
+    const pe = await browser.newPage({ viewport: { width: 375, height: 812 } })
+    await pe.goto(WEB + '/')
+    await pe.locator('.empty .suggestion').first().waitFor({ timeout: 8000 })
+    // The suggestions show before the socket opens, and starting the chat needs the socket: wait for it, or a slow run swipes too early.
+    await pe.locator('.conn-banner').waitFor({ state: 'detached', timeout: 15000 })
+    await pe.evaluate(() => {
+      const el = document.querySelector('.empty')
+      const mk = (type, px) => new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [new Touch({ identifier: 1, target: el, clientX: px, clientY: 300 })] })
+      el.dispatchEvent(mk('touchstart', 300))
+      el.dispatchEvent(mk('touchmove', 200))
+      el.dispatchEvent(mk('touchmove', 80))
+      el.dispatchEvent(mk('touchend', 80))
+    })
+    await pe.locator('.canvas-panel').waitFor({ timeout: 5000 }).then(() => check(true, 'swipe left on the empty new-chat screen opens a canvas'), () => check(false, 'swipe left on the empty new-chat screen opens a canvas'))
+    await pe.close()
+  }
+
+  // Before the connection opens a new chat can't start: the swipe and the canvas button say so instead of doing nothing.
+  {
+    const pc = await browser.newPage({ viewport: { width: 375, height: 812 } })
+    await pc.addInitScript(() => {
+      window.WebSocket = class {
+        readyState = 0
+        addEventListener() {}
+        removeEventListener() {}
+        send() {}
+        close() {}
+      }
+    })
+    await pc.goto(WEB + '/')
+    await pc.locator('.empty .suggestion').first().waitFor({ timeout: 8000 })
+    await pc.locator('.conn-banner').waitFor({ timeout: 5000 })
+    const said = () => pc.locator('.toast', { hasText: 'Still connecting, try again in a moment' })
+    await pc.evaluate(() => {
+      const el = document.querySelector('.empty')
+      const mk = (type, px) => new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [new Touch({ identifier: 1, target: el, clientX: px, clientY: 300 })] })
+      el.dispatchEvent(mk('touchstart', 300))
+      el.dispatchEvent(mk('touchmove', 200))
+      el.dispatchEvent(mk('touchmove', 80))
+      el.dispatchEvent(mk('touchend', 80))
+    })
+    await said().waitFor({ timeout: 3000 }).then(() => check(true, 'still connecting: a swipe left says so'), () => check(false, 'still connecting: a swipe left says so'))
+    check((await pc.locator('.canvas-panel').count()) === 0, 'still connecting: a swipe left opens no canvas')
+    await said().waitFor({ state: 'detached', timeout: 6000 })
+    await pc.locator('.canvas-btn').click()
+    await said().waitFor({ timeout: 3000 }).then(() => check(true, 'still connecting: the canvas button says so'), () => check(false, 'still connecting: the canvas button says so'))
+    await pc.close()
+  }
+}
