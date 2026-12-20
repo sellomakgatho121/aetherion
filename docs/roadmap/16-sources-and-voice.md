@@ -82,7 +82,8 @@ change (raw audio leaves the phone; today only text does).
   call in `gateway-contract.openrpc.json`. If one appears, write a design then: where the audio goes, how Live mode's
   states (`off`, `listening`, `thinking`, `speaking`) map to it, the lock-screen rules, and the privacy page.
 - Until then, improve what exists if wanted: measure Live mode's turn delay on a phone and list where the time goes
-  (`docs/performance-history.md` has the method for start-up; do the same for a spoken turn).
+  (`docs/performance-history.md` has the method for start-up; do the same for a spoken turn). The plan for that
+  on-device work, and the optional relay, is in [docs/status/live-voice.md](../status/live-voice.md).
 
 ### Owner decision needed (only if it comes up)
 
