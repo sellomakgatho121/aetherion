@@ -2066,7 +2066,7 @@ public class MainActivity extends Activity {
         fullView = null;
         fullCallback = null;
         root.removeView(view);
-        root.setBackgroundColor(getSharedPreferences("hm", MODE_PRIVATE).getInt("bg", Color.parseColor("#0E1115")));
+        root.setBackgroundColor(Palette.fromPrefs(this).bg);
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         systemBars(true);
         if (cb != null) cb.onCustomViewHidden();

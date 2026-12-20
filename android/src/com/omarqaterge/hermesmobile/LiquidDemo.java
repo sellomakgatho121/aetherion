@@ -21,6 +21,7 @@ public class LiquidDemo extends Activity {
         super.onCreate(state);
         LiquidComponents.setBackdrop(backdrop(1080, 1900));
         LiquidComponents.setIntensities(1f, 1f, 1f);
+        LiquidComponents.syncAccessibility(this);
 
         int dp = Math.round(getResources().getDisplayMetrics().density);
         LinearLayout col = new LinearLayout(this);

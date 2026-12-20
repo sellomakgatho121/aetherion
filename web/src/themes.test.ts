@@ -191,12 +191,30 @@ describe('applySkinOverlay', () => {
     expect(style.getPropertyValue('--lg-surface')).toBe('#f0f0e8')
   })
 
+  test('the glass material follows the skin, not just light/dark', () => {
+    applySkinOverlay({ background: '#101820', status_bar_bg: '#0b1118', selection_bg: '#1c2731', ui_text: '#eeeeee', ui_accent: '#ff8800' }, '#000000')
+    const style = document.documentElement.style
+    expect(style.getPropertyValue('--gl-floor-1')).toBe('#101820')
+    expect(style.getPropertyValue('--gl-face-0')).toBe('#0b1118')
+    expect(style.getPropertyValue('--gl-face-1')).toBe('#1c2731')
+  })
+
+  test('a second skin does not keep the first skin’s glass colours', () => {
+    applySkinOverlay({ background: '#101820', selection_bg: '#1c2731' }, '#000000')
+    applySkinOverlay({ background: '#202020' }, '#000000')
+    const style = document.documentElement.style
+    expect(style.getPropertyValue('--gl-floor-1')).toBe('#202020')
+    // face-1 falls back to background when the skin has no selection_bg, so it tracks the new skin, not the old one.
+    expect(style.getPropertyValue('--gl-face-1')).toBe('#202020')
+  })
+
   test('clearSkin removes the variables and restores the local background', () => {
     applySkinOverlay({ background: '#101820', ui_accent: '#ff8800' }, '#000000')
     clearSkin('#0B0B0B')
     const style = document.documentElement.style
     expect(style.getPropertyValue('--bg')).toBe('')
     expect(style.getPropertyValue('--accent')).toBe('')
+    expect(style.getPropertyValue('--gl-floor-1')).toBe('')
     expect(nativeCalls).toEqual(['#101820', '#0B0B0B'])
   })
 })

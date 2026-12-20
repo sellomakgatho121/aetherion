@@ -151,7 +151,23 @@ const LG_MAP: Record<string, string[]> = {
   '--lg-error': ['ui_error']
 }
 
-const SKIN_PROPS = new Set([...Object.keys(CORE_MAP), ...Object.keys(LG_MAP), '--lg-tint-primary', '--lg-tint-secondary', '--lg-tint-tertiary'])
+/** GlinUI glass material → Hermes colour tokens, in priority order. The glass tokens in
+ *  styles.css are achromatic by default; skin colours tint them here so every glass surface
+ *  (chat chrome, sheets, bubbles, OpenUI cards) follows the linked skin, not just light/dark. */
+const GL_MAP: Record<string, string[]> = {
+  '--gl-floor-1': ['background', 'status_bar_bg'],
+  '--gl-face-0': ['status_bar_bg', 'completion_menu_bg', 'background'],
+  '--gl-face-1': ['selection_bg', 'completion_menu_current_bg', 'voice_status_bg', 'background'],
+  '--gl-face-2': ['selection_bg', 'completion_menu_current_bg', 'voice_status_bg', 'background'],
+  '--gl-well': ['background', 'status_bar_bg']
+}
+
+const SKIN_PROPS = new Set([
+  ...Object.keys(CORE_MAP), ...Object.keys(LG_MAP), ...Object.keys(GL_MAP),
+  '--lg-tint-primary', '--lg-tint-secondary', '--lg-tint-tertiary',
+  '--gl-glass', '--gl-glass-strong', '--gl-glass-border', '--gl-glass-top',
+  '--gl-sheen', '--gl-ring'
+])
 
 type Native = { setBackground?: (hex: string) => void }
 const native = () => window.HermesAndroid as unknown as Native | undefined
@@ -182,15 +198,24 @@ export function applySkinOverlay(colors: SkinColors, fallbackBg: string): void {
   }
   for (const [prop, tokens] of Object.entries(CORE_MAP)) set(prop, tokens)
   for (const [prop, tokens] of Object.entries(LG_MAP)) set(prop, tokens)
+  for (const [prop, tokens] of Object.entries(GL_MAP)) set(prop, tokens)
 
   const accent = pick(colors, ['ui_accent', 'ui_primary', 'banner_accent'])
   const bg = pick(colors, ['background', 'status_bar_bg'])
   if (canMix && accent) {
     el.style.setProperty('--lg-tint-primary', `color-mix(in srgb, ${accent} 18%, transparent)`)
     el.style.setProperty('--lg-tint-secondary', `color-mix(in srgb, ${accent} 8%, transparent)`)
+    // Tint the glass itself, at the same four stops the neutral material uses.
+    el.style.setProperty('--gl-glass', `color-mix(in srgb, ${accent} 10%, transparent)`)
+    el.style.setProperty('--gl-glass-strong', `color-mix(in srgb, ${accent} 16%, transparent)`)
+    el.style.setProperty('--gl-glass-border', `color-mix(in srgb, ${accent} 22%, transparent)`)
+    el.style.setProperty('--gl-glass-top', `color-mix(in srgb, ${accent} 34%, transparent)`)
+    el.style.setProperty('--gl-sheen', `linear-gradient(180deg, color-mix(in srgb, ${accent} 10%, transparent), transparent)`)
+    el.style.setProperty('--gl-ring', `linear-gradient(180deg, color-mix(in srgb, ${accent} 26%, transparent), transparent 45%)`)
   } else {
     el.style.removeProperty('--lg-tint-primary')
     el.style.removeProperty('--lg-tint-secondary')
+    for (const prop of ['--gl-glass', '--gl-glass-strong', '--gl-glass-border', '--gl-glass-top', '--gl-sheen', '--gl-ring']) el.style.removeProperty(prop)
   }
   if (canMix && bg) el.style.setProperty('--lg-tint-tertiary', `color-mix(in srgb, ${bg} 54%, transparent)`)
   else el.style.removeProperty('--lg-tint-tertiary')
