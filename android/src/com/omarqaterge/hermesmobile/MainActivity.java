@@ -93,8 +93,10 @@ public class MainActivity extends Activity {
         IntentGate.strip(this, getIntent()); // before any extra is read: only this app's own intents may carry session, draft…
         // Last theme background the page chose (OLED black or default), so launch doesn't flash.
         int bg = getSharedPreferences("hm", MODE_PRIVATE).getInt("bg", Color.parseColor("#0E1115"));
-        getWindow().setStatusBarColor(bg);
-        getWindow().setNavigationBarColor(bg);
+        // The system bars follow the app's appearance palette, the same one the native screens paint with.
+        int barBg = Palette.fromPrefs(this).bg;
+        getWindow().setStatusBarColor(barBg);
+        getWindow().setNavigationBarColor(barBg);
 
         root = new FrameLayout(this);
         root.setBackgroundColor(bg);
@@ -108,7 +110,7 @@ public class MainActivity extends Activity {
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
-        setBarIcons(bg); // needs the window's decor view, so only after setContentView
+        setBarIcons(barBg); // needs the window's decor view, so only after setContentView
 
         // Edge-to-edge (enforced from targetSdk 35): pad for system bars and the keyboard.
         root.setOnApplyWindowInsetsListener((v, insets) -> {

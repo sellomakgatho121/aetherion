@@ -1,6 +1,6 @@
 ### 3.9 OpenUI cards
 
-**Files:** `OpenUIBlock.tsx` (the block in a message), `openui-entry.tsx` (lazy renderer bundle), `openui-lib.ts` (component library and the reference text), `openui-date.tsx` (the DatePicker replacement), `openui-hold.ts` (web pictures held back), `openui-msg.ts` (button text, link check, saved form state, day text), `openui-query.ts` (the live-data tool client).
+**Files:** `OpenUIBlock.tsx` (the block in a message), `openui-entry.tsx` (lazy renderer bundle), `openui-glass.css` (the Liquid Glass surface override for the card chrome), `openui-lib.ts` (component library and the reference text), `openui-date.tsx` (the DatePicker replacement), `openui-hold.ts` (web pictures held back), `openui-msg.ts` (button text, link check, saved form state, day text), `openui-query.ts` (the live-data tool client).
 
 Aetherion may answer with interactive cards (tables, charts, buttons, forms, steps) instead of prose. The reply contains a fenced block with the language `openui-lang` (the language `openui` also works). The app draws it with OpenUI's own chat component library. This is the one place where the app does not use its own native-style controls (owner decision); the canvas stays for things the user asks to build or write.
 
@@ -11,6 +11,10 @@ Aetherion may answer with interactive cards (tables, charts, buttons, forms, ste
 3. Each card gets its own React root inside its own shadow root (`mount` in `openui-entry.tsx`). The app's Markdown CSS cannot leak in, and OpenUI's CSS stays out of the app. One parsed stylesheet is shared by every shadow root and by the document (for popups that Radix portals to `<body>`). `ThemeProvider` follows the app theme (`data-theme` on the root element: light, otherwise dark). A render error inside a card is caught by a boundary and reported as a `render-error`.
 4. While the bundle loads the block shows the text "Loading card…". If it cannot load, or the parser reports `parse-failed`, `parse-exception` or `no-root` once the reply has finished streaming, the fallback code block shows instead. Other errors keep the card and add the line "⚠ Part of this card couldn’t be shown". While the reply is still streaming, errors are ignored and the card redraws as text arrives.
 5. Taps inside a card belong to the card: the click does not reach the message (no time toggle, no tap-to-copy), and swipes and the pull-up gesture skip it (`.hm-openui` in `SKIP` of `swipe.ts` and `pullbtw.ts`).
+
+#### The card's look
+
+The card chrome wears the app's Liquid Glass material (owner decision, [openui-cards-inline](../decisions/openui-cards-inline.md)). `openui-glass.css` is appended after OpenUI's own CSS into the one stylesheet each shadow root adopts (`openui-entry.tsx` `adoptCss`), so its rules win on the two surface-bearing variants, `.openui-card-sunk` and `.openui-card-card`: a sheen over the face colour inside a gradient ring, the app's corner radius and elevation shadow. It reads only custom properties that already inherit across the shadow boundary from `:root` — `--gl-sheen`, `--gl-face-1`, `--gl-ring`, `--gl-elev-1`, `--lg-radius` — so a card follows the app's light/dark theme, linked skin and Glass & motion intensity with no bridge. OpenUI's component library, controls and behaviour are untouched; `.openui-card-clear` stays transparent. A card that must read over scrolling content can use a translucent pane (`--gl-glass` + `backdrop-filter`); when `backdrop-filter` is unsupported or the user asks for reduced transparency it falls back to the opaque face.
 
 #### What the card can do
 

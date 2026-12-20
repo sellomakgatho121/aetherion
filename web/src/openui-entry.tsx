@@ -8,6 +8,7 @@ import { Renderer, createParser, type ActionEvent, type ComponentRenderer, type 
 // The package root, not '@openuidev/react-ui/ThemeProvider': that deep path breaks under vitest's node ESM.
 import { ThemeProvider } from '@openuidev/react-ui'
 import css from '@openuidev/react-ui/components.css?inline'
+import glassCss from './openui-glass.css?inline'
 import { library as base } from './openui-lib'
 import { DatePicker } from './openui-date'
 import { holdProps } from './openui-hold'
@@ -107,19 +108,21 @@ export interface OpenUIApi {
 }
 
 // One parsed stylesheet shared by the document (for Radix popups, which portal to <body>) and every block's shadow root.
+// openui-glass.css is appended after the vendor CSS so the app's --gl-* tokens style the card surfaces.
+const cssText = `${css}\n${glassCss}`
 let sheet: CSSStyleSheet | null = null
 function adoptCss(root: Document | ShadowRoot) {
   if (!css) return // vitest doesn't load CSS
   if ('adoptedStyleSheets' in root && typeof CSSStyleSheet !== 'undefined' && 'replaceSync' in CSSStyleSheet.prototype) {
     if (!sheet) {
       sheet = new CSSStyleSheet()
-      sheet.replaceSync(css)
+      sheet.replaceSync(cssText)
     }
     if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet]
     return
   }
   const el = document.createElement('style') // very old WebViews
-  el.textContent = css
+  el.textContent = cssText
   ;(root instanceof Document ? root.head : root).appendChild(el)
 }
 

@@ -114,6 +114,12 @@ public final class LiquidComponents {
         invalidateAll();
     }
 
+    /** The bitmap currently backing the glass (null = the neutral fallback), for a dialog that restores it. */
+    public static Bitmap backdrop() { return backdrop; }
+
+    /** The capture scale the current backdrop was set with (1 = screen pixels). */
+    public static float backdropScale() { return backdropK <= 0f ? 1f : 1f / backdropK; }
+
     /**
      * Blurs {@code src} into {@code dst} (same size) with one separable box pass.
      * Frosted backdrop is what makes a sheet read as glass instead of a window.
@@ -170,6 +176,14 @@ public final class LiquidComponents {
         accessOpaque = reduceTransparency ? 1f : 0f;
         accessContrast = increaseContrast ? 1.15f : 1f;
         invalidateAll();
+    }
+
+    /** Reads the phone's accessibility setting for the glass and applies it. Reduce Transparency has no public Android
+     *  setting (it is an iOS control), so the one public signal, Increase Contrast, also makes the glass opaque. */
+    public static void syncAccessibility(Context c) {
+        boolean hc = Settings.Secure.getInt(c.getApplicationContext().getContentResolver(),
+                "high_text_contrast_enabled", 0) != 0;
+        setAccessibility(hc, hc);
     }
 
     /** Live 0..2 scales for refraction, reflection and motion; motion > 0 drives the ambient light drift. */

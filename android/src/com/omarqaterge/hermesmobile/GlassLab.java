@@ -42,6 +42,7 @@ public class GlassLab extends Activity {
         getWindow().setStatusBarColor(Color.rgb(5, 7, 15));
         getWindow().setNavigationBarColor(Color.rgb(5, 7, 15));
         LiquidComponents.setIntensities(fx[0] / 100f, fx[1] / 100f, fx[2] / 100f);
+        LiquidComponents.syncAccessibility(this);
         build();
     }
 

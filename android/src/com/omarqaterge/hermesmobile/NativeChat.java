@@ -52,7 +52,7 @@ import java.util.Map;
  */
 public class NativeChat extends Activity implements Gateway.Listener {
     private static final String TAG = "HermesNative";
-    private static final int ACCENT = Color.rgb(10, 132, 255); // iOS blue, the reference accent
+    private static final int ACCENT = Palette.ACCENT; // iOS blue, the reference accent
     private static final float CAPTURE_SCALE = 0.5f;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -122,6 +122,7 @@ public class NativeChat extends Activity implements Gateway.Listener {
         loadAppearancePrefs();
         computePalette();
         LiquidComponents.setAccent(palAccent);
+        LiquidComponents.syncAccessibility(this);
         LiquidComponents.setIntensities(prefRefraction / 100f, prefReflection / 100f, prefMotion / 100f);
         buildUi();
         applyAppearance();
@@ -458,10 +459,7 @@ public class NativeChat extends Activity implements Gateway.Listener {
     // ── unified appearance: dark/light mode, skins/themes, Monet, wallpapers ──
 
     private boolean isNight() {
-        if ("dark".equals(appearanceMode)) return true;
-        if ("light".equals(appearanceMode)) return false;
-        int mask = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
-        return mask == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        return Palette.isNight(this, appearanceMode);
     }
 
     private static boolean isDarkColor(int c) {
@@ -497,95 +495,16 @@ public class NativeChat extends Activity implements Gateway.Listener {
                 .apply();
     }
 
-    private static int boostSaturation(int c) {
-        float[] hsv = new float[3];
-        Color.colorToHSV(c, hsv);
-        if (hsv[1] < 0.62f) hsv[1] = 0.62f;
-        if (hsv[2] < 0.78f) hsv[2] = 0.78f;
-        return Color.HSVToColor(hsv);
-    }
-
     /** Resolves the active palette once, from whichever source wins: skin/theme, Monet, or the app default mode. */
-    private static int mixColor(int a, int b, float t) {
-        float f = Math.max(0f, Math.min(1f, t));
-        return Color.rgb(
-                Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * f),
-                Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * f),
-                Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * f));
-    }
-
-    private static int lum(int c) {
-        return (Color.red(c) * 77 + Color.green(c) * 150 + Color.blue(c) * 29) >> 8;
-    }
-
-    /** Keeps secondary text readable: a skin's own dim token can be too close to its background. */
-    private static int ensureDim(int dim, int text) {
-        int lt = lum(text), ld = lum(dim);
-        if (lt > 150 && ld < 175) return Color.rgb(
-                Math.round(Color.red(dim) + (Color.red(text) - Color.red(dim)) * 0.62f),
-                Math.round(Color.green(dim) + (Color.green(text) - Color.green(dim)) * 0.62f),
-                Math.round(Color.blue(dim) + (Color.blue(text) - Color.blue(dim)) * 0.62f));
-        if (lt < 110 && ld > 130) return Color.rgb(
-                Math.round(Color.red(dim) + (Color.red(text) - Color.red(dim)) * 0.55f),
-                Math.round(Color.green(dim) + (Color.green(text) - Color.green(dim)) * 0.55f),
-                Math.round(Color.blue(dim) + (Color.blue(text) - Color.blue(dim)) * 0.55f));
-        return dim;
-    }
-
     private void computePalette() {
-        boolean dark = isNight();
-        HermesSkin skin = appearanceSkin;
-        if (appearanceMonet && skin == null) {
-            int a = boostSaturation(getColor(android.R.color.system_accent1_400));
-            palBg = dark ? getColor(android.R.color.system_neutral1_900) : getColor(android.R.color.system_neutral1_50);
-            palAccent = a;
-            palText = dark ? getColor(android.R.color.system_neutral1_50) : getColor(android.R.color.system_neutral1_900);
-            palDim = dark ? getColor(android.R.color.system_neutral1_200) : getColor(android.R.color.system_neutral1_700);
-            palOk = getColor(android.R.color.system_accent3_300);
-            palWarn = getColor(android.R.color.system_accent2_300);
-            palErr = getColor(android.R.color.system_error_400);
-            return;
-        }
-        if (skin != null) {
-            int bg = skin.bg, accent = skin.accent, text = skin.text, dim = skin.dim;
-            boolean skinDark = lum(bg) < 128;
-            if (skinDark != dark) {
-                // Mode still applies with a single-palette theme: derive its light/dark counterpart in the same pipeline.
-                if (dark) {
-                    bg = mixColor(skin.bg, Color.BLACK, 0.78f);
-                    text = mixColor(skin.text, Color.WHITE, 0.80f);
-                    dim = ensureDim(mixColor(skin.dim, Color.WHITE, 0.55f), text);
-                } else {
-                    bg = mixColor(skin.bg, Color.WHITE, 0.86f);
-                    text = mixColor(skin.text, Color.BLACK, 0.82f);
-                    dim = ensureDim(mixColor(skin.dim, Color.BLACK, 0.55f), text);
-                    accent = mixColor(skin.accent, Color.BLACK, 0.12f);
-                }
-            }
-            palBg = bg;
-            palAccent = accent;
-            palText = text;
-            palDim = ensureDim(dim, text);
-            palOk = skin.ok;
-            palWarn = skin.warn;
-            palErr = skin.err;
-        } else if (dark) {
-            palBg = Color.rgb(5, 7, 15);
-            palAccent = ACCENT;
-            palText = Color.rgb(246, 246, 249);
-            palDim = Color.rgb(169, 173, 191);
-            palOk = Color.rgb(110, 231, 183);
-            palWarn = Color.rgb(252, 211, 77);
-            palErr = Color.rgb(226, 120, 120);
-        } else {
-            palBg = Color.rgb(238, 242, 250);
-            palAccent = ACCENT;
-            palText = Color.rgb(14, 18, 32);
-            palDim = Color.rgb(86, 92, 110);
-            palOk = Color.rgb(14, 159, 110);
-            palWarn = Color.rgb(180, 83, 9);
-            palErr = Color.rgb(217, 63, 63);
-        }
+        Palette p = Palette.resolve(this, appearanceMode, appearanceSkin, appearanceMonet, ACCENT);
+        palBg = p.bg;
+        palAccent = p.accent;
+        palText = p.text;
+        palDim = p.dim;
+        palOk = p.ok;
+        palWarn = p.warn;
+        palErr = p.err;
     }
 
     /** One apply path for dark/light mode, skins, themes, Monet and wallpapers. */

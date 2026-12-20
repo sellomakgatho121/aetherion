@@ -1,0 +1,16 @@
+/* Liquid Glass material for OpenUI cards.
+   The --gl-* custom properties inherit across the shadow boundary from :root, so a card
+   follows the app's light/dark theme, linked skin and glass intensity without a bridge.
+   Additive: the vendor's --openui-* rules still style the controls inside the card. */
+
+/* The two surface-bearing Card variants. "clear" is intentionally transparent and is left alone. */
+.openui-card-sunk,
+.openui-card-card {
+  background:
+    var(--gl-sheen) padding-box,
+    linear-gradient(var(--gl-face-1), var(--gl-face-1)) padding-box,
+    var(--gl-ring) border-box;
+  border: 1px solid transparent;
+  border-radius: var(--lg-radius, 18px);
+  box-shadow: var(--gl-elev-1);
+}
