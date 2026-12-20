@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/omarqaterge/hermes-mobile-app/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/omarqaterge/hermes-mobile-app?color=D9A441&label=release"></a>
-  <a href="https://github.com/omarqaterge/hermes-mobile-app/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/omarqaterge/hermes-mobile-app/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/sellomakgatho121/aetherion/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/sellomakgatho121/aetherion/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <img alt="Android 8 and newer" src="https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-D9A441">
   <img alt="Unofficial community project" src="https://img.shields.io/badge/unofficial-community%20project-555">
@@ -21,8 +21,13 @@
   <a href="#privacy-and-security"><b>Privacy and security</b></a> ·
   <a href="#how-it-works"><b>How it works</b></a> ·
   <a href="#engineering"><b>Engineering</b></a> ·
+  <a href="PROGRESS.md"><b>Progress</b></a> ·
   <a href="CHANGELOG.md"><b>What's new</b></a>
 </p>
+
+> **Aetherion's repository.** This is Aetherion's standalone project home, with its own history and a
+> [progress board](PROGRESS.md). Prebuilt APK downloads, the release pipeline and the in-app update check still point
+> to the legacy [Hermes Mobile repository](https://github.com/omarqaterge/hermes-mobile-app) until they are moved here.
 
 Aetherion puts the open-source [Hermes Agent](https://github.com/NousResearch/hermes-agent) in your pocket and gives it
 hands. Hermes is a capable agent with a real Linux computer behind it, but it lives in a terminal. Aetherion makes it an
@@ -216,12 +221,12 @@ Turn on USB debugging, plug the phone in and run:
 
 ```bash
 # Mac / Linux
-curl -fsSL https://raw.githubusercontent.com/omarqaterge/hermes-mobile-app/main/tools/setup-phone.sh -o setup-phone.sh && bash setup-phone.sh
+curl -fsSL https://raw.githubusercontent.com/sellomakgatho121/aetherion/main/tools/setup-phone.sh -o setup-phone.sh && bash setup-phone.sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/omarqaterge/hermes-mobile-app/main/tools/setup-phone.ps1 | iex
+irm https://raw.githubusercontent.com/sellomakgatho121/aetherion/main/tools/setup-phone.ps1 | iex
 ```
 
 </details>
@@ -232,13 +237,13 @@ irm https://raw.githubusercontent.com/omarqaterge/hermes-mobile-app/main/tools/s
 Give Claude Code, Codex, Cursor or another coding agent this prompt:
 
 ```text
-Read https://raw.githubusercontent.com/omarqaterge/hermes-mobile-app/main/AGENT_INSTALL.md and follow it to set up Aetherion on my Android phone.
+Read https://raw.githubusercontent.com/sellomakgatho121/aetherion/main/AGENT_INSTALL.md and follow it to set up Aetherion on my Android phone.
 ```
 
 </details>
 
 **Afterwards,** set battery to *Unrestricted* for Aetherion, Termux and Shizuku, or Android may stop them. If something
-doesn't work, open **Settings → Setup check** in the app, or [open an issue](https://github.com/omarqaterge/hermes-mobile-app/issues).
+doesn't work, open **Settings → Setup check** in the app, or [open an issue](https://github.com/sellomakgatho121/aetherion/issues).
 
 | | |
 |---|---|
@@ -319,7 +324,7 @@ You need **Node 22+**, **JDK 17** and the [Android command-line tools](https://d
 (`sdkmanager "platforms;android-36" "build-tools;35.0.0"`). No Gradle:
 
 ```bash
-git clone https://github.com/omarqaterge/hermes-mobile-app.git && cd hermes-mobile-app
+git clone https://github.com/sellomakgatho121/aetherion.git && cd aetherion
 (cd web && npm ci)
 ANDROID_HOME=/path/to/android-sdk JAVA_HOME=/path/to/jdk-17 VERSION_NAME=1.0.0 VERSION_CODE=1 android/build.sh
 adb install -r android/build/hermes-mobile.apk
