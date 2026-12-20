@@ -224,6 +224,9 @@ export function queueAndReconnect(chat: string, text: string): void {
 
 async function afterConnect(): Promise<void> {
   void loadSessions()
+  // A skin from a user-installed pack is not in the bundled catalogue, so the boot-time applyTheme cannot
+  // paint it. Resolve the profile's active skin now that Hermes is reachable, not only on switchProfile.
+  void syncProfileSkin()
   void afterChatOpens().then(loadDefaultModel)
   // profiles.list walks every profile's skill tree (~2.5 s on a phone) and slowed the chat's own resume and
   // session.list when sent alongside them; only the drawer's profile switcher needs it, so it goes last.

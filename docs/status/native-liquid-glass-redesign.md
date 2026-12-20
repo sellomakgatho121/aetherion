@@ -102,6 +102,15 @@ m1 segmented/press use bezier fakes vs spring; m2 `GlassSurface` union/container
 
 **Genuinely good — do not break:** real native lens optics + dispersion concentrated at rim; real spring integrators for droplet/top-bar with `sminPoly` neck; text composited after shader; one native appearance pipeline; honest API 26–32 software fallback; web motion discipline + M3 curves; coherent floor/face/well/key tokens; OpenUI inline shadow-root decision.
 
+## Batches 1–3 WebView integration audit (cycle 3, read-only) — verdict: NOT end-to-end integrated
+
+Web-facing code from batches 2–3 is byte-identical in the bundle the WebView loads (`assets/www/index.html` = `web/dist/index.html`), and the app launches clean with no JS errors. Batch 1 is native-only by construction. The failure is state integration, not compilation. Gaps:
+
+- **Closed in this cycle:** cold start ignored saved Glass & motion (`main.tsx:33` now calls `applyGlassIntensity(loadGlassIntensity())`); `GL_MAP` missed `--gl-floor-2` (drawer/canvas stayed neutral — now mapped); non-catalogue skins only synced on profile switch (`gateway.ts:225` `afterConnect` now calls `syncProfileSkin()`).
+- **Still open — must close before/with Batch 4:** no appearance bridge between WebView and native (`secure-bridge.ts` has only `setBackground`/`isSystemDark`); wallpaper and glass intensity do not cross; `setBackground` (web) vs `Palette.fromPrefs` (native) last-writer-wins on bars/root; `android/build.sh:88` `min-sdk-version 37` conflicts with the documented min Android 8.0; no runtime WebView computed-style checks (OpenUI card, color-mix fallbacks, forced-colors, 44px targets) — a bundle grep is not a visual check.
+
+Acceptance for Batch 4 is the parity gate above, plus these state gaps.
+
 ## Fully done — do not re-report
 OpenUI card surfaces; AnswerBox; chat topbar/composer/bubbles/tool rows/sheets/drawer; shared `Palette.java`; launch theme + status/nav bars; GlinUI token sets in both themes; global reduced-motion clamp.
 

@@ -195,6 +195,8 @@ describe('applySkinOverlay', () => {
     applySkinOverlay({ background: '#101820', status_bar_bg: '#0b1118', selection_bg: '#1c2731', ui_text: '#eeeeee', ui_accent: '#ff8800' }, '#000000')
     const style = document.documentElement.style
     expect(style.getPropertyValue('--gl-floor-1')).toBe('#101820')
+    // floor-2 backs the drawer and canvas panel; it must follow the skin too, not stay neutral.
+    expect(style.getPropertyValue('--gl-floor-2')).toBe('#0b1118')
     expect(style.getPropertyValue('--gl-face-0')).toBe('#0b1118')
     expect(style.getPropertyValue('--gl-face-1')).toBe('#1c2731')
   })

@@ -156,6 +156,7 @@ const LG_MAP: Record<string, string[]> = {
  *  (chat chrome, sheets, bubbles, OpenUI cards) follows the linked skin, not just light/dark. */
 const GL_MAP: Record<string, string[]> = {
   '--gl-floor-1': ['background', 'status_bar_bg'],
+  '--gl-floor-2': ['status_bar_bg', 'completion_menu_bg', 'background'],
   '--gl-face-0': ['status_bar_bg', 'completion_menu_bg', 'background'],
   '--gl-face-1': ['selection_bg', 'completion_menu_current_bg', 'voice_status_bg', 'background'],
   '--gl-face-2': ['selection_bg', 'completion_menu_current_bg', 'voice_status_bg', 'background'],
