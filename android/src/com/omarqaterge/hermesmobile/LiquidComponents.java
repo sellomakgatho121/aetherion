@@ -6,7 +6,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -18,6 +17,7 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextPaint;
+import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -30,12 +30,17 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.IntConsumer;
 
-/** Reusable AGSL liquid-glass components for Hermux. One light from above, thin directional rim, caller-supplied
- *  accent (achromatic default). Content is always drawn ON TOP of the glass so glyphs stay sharp. Requires API 33. */
+/**
+ * Liquid-glass design system for Aetherion, rebuilt from QWEA0/Liquid-Glass-Android (MIT) and PrismalAGSL (MIT):
+ * one AGSL lens per component with the measured iOS 26 defaults (48px bevel, 160px refraction, falloff 2, 0.10
+ * dispersion, 6px rim band, light from the upper-left), adaptive per-pixel tint, Regular/Clear materials, pill
+ * buttons, Prismal-style thin sliders with a glass knob, a QWEA0 tab-style segmented droplet, Prismal cards and a
+ * composer bar whose Send button pinches off like a water droplet. Text is always composited AFTER the glass.
+ * Requires API 33 for AGSL; callers guard older devices.
+ */
 public final class LiquidComponents {
     /** API 33+ is required for AGSL RuntimeShader; callers must guard on older devices. */
     public static boolean supported() { return Build.VERSION.SDK_INT >= 33; }
@@ -43,16 +48,21 @@ public final class LiquidComponents {
     /** Float analogue of java.util.function.DoubleConsumer; the JDK has no primitive FloatConsumer. */
     public interface FloatConsumer { void accept(float value); }
 
-    /** One recipe with GlassLab; never a second copy of the shader. */
     private static final String AGSL = GlassShader.AGSL;
 
-    private static final int ACHROMATIC_ACCENT = Color.rgb(236, 236, 242);
+    /** Reference lens defaults (QWEA0/Liquid-Glass-Android). */
+    private static final float BEVEL_PX = 48f;
+    private static final float REFRACT_PX = 160f;
+    private static final float FALLOFF = 2f;
+    private static final float DISPERSION = 0.10f;
+    private static final float RIM_BAND_MAX = 6f;
+    private static final float ADAPTIVE_REF_DP = 110f;
+    private static final float LIGHT_ANGLE = 0.5236f; // light travels 30 degrees below +x (source upper-left)
+
+    private static final int DEFAULT_ACCENT = Color.rgb(10, 132, 255); // iOS blue
     private static final float[] INTENSITY = { 1f, 1f, 1f };
     private static final CopyOnWriteArrayList<View> LAYERS = new CopyOnWriteArrayList<>();
     private static final Matrix MATRIX = new Matrix();
-    /** Fixed upper-left light and the measured device-matched dispersion (0.018 regular to 0.030 clear). */
-    private static final float LIGHT_ANGLE = -2.16f;
-    private static final float DISPERSION = 0.03f;
 
     private static Bitmap backdrop;
     private static float backdropK = 1f;
@@ -62,7 +72,10 @@ public final class LiquidComponents {
     private static boolean reducedMotion;
     private static boolean ticking;
     private static float time;
-    private static int accent = ACHROMATIC_ACCENT;
+    private static int accent = DEFAULT_ACCENT;
+    private static int surfaceBg = Color.rgb(5, 7, 15);
+    private static float accessOpaque = 0f;
+    private static float accessContrast = 1f;
 
     private LiquidComponents() { }
 
@@ -72,6 +85,8 @@ public final class LiquidComponents {
         density = app.getResources().getDisplayMetrics().density;
         reducedMotion = Settings.Global.getFloat(app.getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0.01f;
+        int hc = Settings.Secure.getInt(app.getContentResolver(), "high_text_contrast_enabled", 0);
+        if (hc != 0) { accessOpaque = 1f; accessContrast = 1.15f; }
         ready = true;
     }
 
@@ -82,7 +97,7 @@ public final class LiquidComponents {
     private static Bitmap fallback() {
         if (fallback == null) {
             fallback = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
-            fallback.setPixel(0, 0, Color.rgb(20, 20, 20));
+            fallback.setPixel(0, 0, Color.rgb(20, 30, 70));
         }
         return fallback;
     }
@@ -150,7 +165,14 @@ public final class LiquidComponents {
         dst.setPixels(a, 0, w, 0, 0, w, h);
     }
 
-    /** Live 0..2 scales for refraction, reflection and motion; motion > 0 drives the ambient sweep. */
+    /** Reduce Transparency keeps the glass opaque without lensing; Increase Contrast sharpens the tone curve. */
+    public static void setAccessibility(boolean reduceTransparency, boolean increaseContrast) {
+        accessOpaque = reduceTransparency ? 1f : 0f;
+        accessContrast = increaseContrast ? 1.15f : 1f;
+        invalidateAll();
+    }
+
+    /** Live 0..2 scales for refraction, reflection and motion; motion > 0 drives the ambient light drift. */
     public static void setIntensities(float refraction, float reflection, float motion) {
         INTENSITY[0] = clamp(refraction);
         INTENSITY[1] = clamp(reflection);
@@ -159,9 +181,17 @@ public final class LiquidComponents {
         invalidateAll();
     }
 
-    /** Single accent colour for the whole set; defaults to achromatic. */
+    /** Single accent colour for the whole set; defaults to iOS blue. */
     public static void setAccent(int argb) {
         accent = argb;
+        invalidateAll();
+    }
+
+    public static int accent() { return accent; }
+
+    /** Palette background used for the frosted scrim over text-bearing glass (dark/light mode and skins). */
+    public static void setSurfaceTint(int argb) {
+        surfaceBg = argb;
         invalidateAll();
     }
 
@@ -171,7 +201,7 @@ public final class LiquidComponents {
 
     private static final Choreographer.FrameCallback FRAME = new Choreographer.FrameCallback() {
         @Override public void doFrame(long frameTimeNanos) {
-            time += 0.016f * INTENSITY[2];
+            time += 0.016f * Math.max(0.2f, INTENSITY[2]);
             for (View v : LAYERS) v.invalidate();
             if (INTENSITY[2] > 0f && !reducedMotion && !LAYERS.isEmpty()) {
                 Choreographer.getInstance().postFrameCallback(this);
@@ -192,7 +222,7 @@ public final class LiquidComponents {
         Choreographer.getInstance().removeFrameCallback(FRAME);
     }
 
-    /** A view's touch state: 0..1 press strength and where the finger landed, fed to the shader's touch magnifier. */
+    /** A view's touch state: 0..1 press strength and where the finger landed, fed to the shader's touch bump. */
     private static final class PressFx {
         private final View owner;
         private float press;
@@ -246,12 +276,12 @@ public final class LiquidComponents {
                 .setDuration(ms).setInterpolator(i).start();
     }
 
-    /** Draws the shared AGSL surface plus an achromatic contact shadow, readable scrim and top-lit hairline rim. */
+    /** Draws the reference AGSL lens: adaptive bevel/refraction by short side, Regular adaptive tint, subtle shadow,
+     *  thin 1px rim; no grain or muddy overlay. */
     private static final class GlassPainter {
         private final RuntimeShader shader = new RuntimeShader(AGSL);
         private final Paint glass = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint flat = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint grain = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint scrim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -259,23 +289,15 @@ public final class LiquidComponents {
         private final Path path = new Path();
         private Bitmap lastBitmap;
         private BitmapShader input;
-        private float rimTop = Float.NaN;
-        private float rimBottom = Float.NaN;
 
         GlassPainter() {
             glass.setShader(shader);
-            Bitmap g = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
-            int[] px = new int[64 * 64];
-            Random r = new Random(7);
-            for (int i = 0; i < px.length; i++) px[i] = Color.argb(r.nextInt(18), 255, 255, 255);
-            g.setPixels(px, 0, 64, 0, 0, 64, 64);
-            grain.setShader(new BitmapShader(g, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
-            grain.setAlpha(22);
             shadow.setStyle(Paint.Style.STROKE);
             shadow.setStrokeCap(Paint.Cap.ROUND);
             shadow.setStrokeJoin(Paint.Join.ROUND);
             rim.setStyle(Paint.Style.STROKE);
             rim.setStrokeWidth(1f);
+            rim.setColor(Color.argb(46, 255, 255, 255));
         }
 
         private void syncBackdrop() {
@@ -286,24 +308,97 @@ public final class LiquidComponents {
             }
         }
 
+        /** Average backdrop luminance under a component, so text can switch dark/light like QWEA0's adaptive text. */
+        boolean overLight(RectF r, int[] screenLoc) {
+            Bitmap b = backdrop != null ? backdrop : fallback();
+            int bw = b.getWidth(), bh = b.getHeight();
+            float scale = 1f / backdropK;
+            float cx = (r.centerX() + screenLoc[0]) * scale;
+            float cy = (r.centerY() + screenLoc[1]) * scale;
+            float dx = Math.max(1f, bw * 0.06f);
+            float dy = Math.max(1f, bh * 0.015f);
+            int[] pts = {
+                    (int) cx, (int) cy,
+                    (int) (cx - dx), (int) cy, (int) (cx + dx), (int) cy,
+                    (int) cx, (int) (cy - dy), (int) cx, (int) (cy + dy)
+            };
+            float sum = 0f;
+            for (int i = 0; i < pts.length; i += 2) {
+                int x = Math.max(0, Math.min(bw - 1, pts[i]));
+                int y = Math.max(0, Math.min(bh - 1, pts[i + 1]));
+                int p = b.getPixel(x, y);
+                sum += 0.2126f * Color.red(p) + 0.7152f * Color.green(p) + 0.0722f * Color.blue(p);
+            }
+            return (sum / 5f) > 158f;
+        }
+
         void draw(Canvas c, RectF r, float radiusPx, float profile, float fill, float scrimAlpha,
                   boolean rimOn, int[] screenLoc, PressFx fx) {
+            render(c, r, radiusPx, null, 0f, 0f, profile, fill, scrimAlpha, rimOn, screenLoc, fx, 0, 0f);
+        }
+
+        /** Accent-tinted glass for primary buttons (Clear-style fixed tint, no adaptive flip). */
+        void drawTinted(Canvas c, RectF r, float radiusPx, float profile, float fill, int tintColor, float tintAlpha,
+                        float scrimAlpha, int[] screenLoc, PressFx fx) {
+            render(c, r, radiusPx, null, 0f, 0f, profile, fill, scrimAlpha, true, screenLoc, fx, tintColor, tintAlpha);
+        }
+
+        /** Pool + droplet in one SDF pass; blendK > 0 grows a smooth neck (sminPoly), 0 keeps them separate. */
+        void drawMerged(Canvas c, RectF pool, float poolRadius, RectF drop, float dropRadius, float blendK,
+                        float profile, float fill, float scrimAlpha, boolean rimOn, int[] screenLoc, PressFx fx) {
+            render(c, pool, poolRadius, drop, dropRadius, blendK, profile, fill, scrimAlpha, rimOn, screenLoc, fx, 0, 0f);
+        }
+
+        private void render(Canvas c, RectF r, float radiusPx, RectF r2, float radius2Px, float blendK,
+                            float profile, float fill, float scrimAlpha, boolean rimOn, int[] screenLoc,
+                            PressFx fx, int tintColor, float tintAlpha) {
             syncBackdrop();
-            float refl = INTENSITY[1];
+            float minDim = Math.min(r.width(), r.height());
+            if (r2 != null) minDim = Math.min(minDim, Math.min(r2.width(), r2.height()));
+            minDim = Math.max(1f, minDim);
+            float refPx = ADAPTIVE_REF_DP * density;
+            float refractCap = 0.7f * minDim * Math.min(1f, minDim / refPx);
+            float bevelEff = Math.max(2f, Math.min(BEVEL_PX, minDim * 0.3f));
+            float refractEff = Math.min(REFRACT_PX, refractCap);
+            float rimBandMax = Math.max(2f, Math.min(RIM_BAND_MAX, minDim * 0.05f));
+            float refr = refractEff * INTENSITY[0] * (0.72f + 0.55f * profile);
+            float spec = INTENSITY[1];
+            float la = LIGHT_ANGLE + (float) Math.sin(time * 0.5f) * 0.10f * Math.min(1f, INTENSITY[2]);
+
             shader.setFloatUniform("center", r.centerX(), r.centerY());
             shader.setFloatUniform("size", r.width() / 2f, r.height() / 2f);
             shader.setFloatUniform("radius", radiusPx);
-            shader.setFloatUniform("profile", profile);
-            shader.setFloatUniform("fill", fill);
-            shader.setFloatUniform("refraction", INTENSITY[0]);
-            shader.setFloatUniform("reflection", refl);
-            shader.setFloatUniform("time", time);
-            shader.setFloatUniform("touch", fx == null ? -9999f : fx.touchX, fx == null ? -9999f : fx.touchY);
-            shader.setFloatUniform("press", fx == null ? 0f : fx.press);
+            if (r2 != null) {
+                shader.setFloatUniform("shape2", r2.centerX(), r2.centerY(), r2.width() / 2f, r2.height() / 2f);
+                shader.setFloatUniform("radius2", radius2Px);
+                shader.setFloatUniform("blendK", blendK);
+            } else {
+                shader.setFloatUniform("shape2", 0f, 0f, 0f, 0f);
+                shader.setFloatUniform("radius2", 0f);
+                shader.setFloatUniform("blendK", 0f);
+            }
+            shader.setFloatUniform("bevel", bevelEff);
+            shader.setFloatUniform("refractAmt", refr);
+            shader.setFloatUniform("falloff", FALLOFF);
             shader.setFloatUniform("dispersion", DISPERSION);
-            shader.setFloatUniform("saturation", Math.max(1f, Math.min(2f, 1f + 0.45f * refl)));
-            shader.setFloatUniform("brightness", Math.max(0.8f, Math.min(1.2f, 1f + 0.06f * refl)));
-            shader.setFloatUniform("lightAngle", LIGHT_ANGLE);
+            shader.setFloatUniform("rimBandMax", rimBandMax);
+            shader.setFloatUniform("spec", spec);
+            shader.setFloatUniform("lightDir", (float) Math.cos(la), (float) Math.sin(la));
+            shader.setFloatUniform("saturation", 1.25f);
+            shader.setFloatUniform("press", fx == null ? 0f : fx.press);
+            shader.setFloatUniform("touch", fx == null ? -9999f : fx.touchX, fx == null ? -9999f : fx.touchY);
+            shader.setFloatUniform("touchAmp", fx == null ? 0f : fx.press);
+            boolean tinted = tintAlpha > 0f;
+            shader.setFloatUniform("adaptiveTint", tinted ? 0f : 1f);
+            if (tinted) {
+                shader.setFloatUniform("tint", Color.red(tintColor) / 255f, Color.green(tintColor) / 255f,
+                        Color.blue(tintColor) / 255f, tintAlpha);
+            } else {
+                shader.setFloatUniform("tint", 0f, 0f, 0f, 0f);
+            }
+            shader.setFloatUniform("dim", tinted ? 0f : Math.min(0.22f, fill * 0.20f));
+            shader.setFloatUniform("opaque", accessOpaque);
+            shader.setFloatUniform("contrast", accessContrast);
             MATRIX.reset();
             MATRIX.setScale(backdropK, backdropK);
             MATRIX.postTranslate(-screenLoc[0], -screenLoc[1]);
@@ -312,47 +407,82 @@ public final class LiquidComponents {
 
             path.reset();
             path.addRoundRect(r, radiusPx, radiusPx, Path.Direction.CW);
+            if (r2 != null) path.addRoundRect(r2, radius2Px, radius2Px, Path.Direction.CW);
+            RectF glassRect = new RectF(r);
+            if (r2 != null) {
+                glassRect.union(r2);
+                glassRect.inset(-(Math.max(blendK, 0f) + 2f), -(Math.max(blendK, 0f) + 2f));
+            }
 
-            // Contact shadow as achromatic concentric strokes: survives hardware acceleration (mask filters do not).
-            for (int i = 4; i >= 1; i--) {
-                shadow.setStrokeWidth(dp(i * 3));
-                shadow.setColor(Color.argb(10 * (5 - i), 0, 0, 0));
+            // Soft achromatic contact shadow: three low-alpha strokes (mask filters do not survive hardware canvas).
+            for (int i = 3; i >= 1; i--) {
+                shadow.setStrokeWidth(dp(i * 2));
+                shadow.setColor(Color.argb(i == 1 ? 22 : i == 2 ? 12 : 6, 0, 0, 0));
                 c.save();
-                c.translate(0, dp(2));
+                c.translate(0, dp(1.5f));
                 c.drawPath(path, shadow);
                 c.restore();
             }
 
-            c.save();
-            c.clipPath(path);
             if (c.isHardwareAccelerated()) {
-                c.drawRect(r, glass);
+                c.drawRect(glassRect, glass);
             } else {
                 // Software canvas (the backdrop capture, or a screenshot): RuntimeShader cannot run, so draw its average.
-                flat.setColor(Color.argb(Math.round(255 * Math.min(0.92f, 0.12f + fill * 0.6f)), 255, 255, 253));
-                c.drawRect(r, flat);
+                c.save();
+                c.clipPath(path);
+                flat.setColor(Color.argb(Math.round(255 * Math.min(0.92f, 0.30f + fill * 0.4f)), 90, 130, 200));
+                c.drawRect(glassRect, flat);
+                c.restore();
             }
-            c.drawRect(r, grain);
             if (scrimAlpha > 0f) {
-                scrim.setColor(Color.argb(Math.round(255 * scrimAlpha), 8, 8, 8));
-                c.drawRect(r, scrim);
+                c.save();
+                c.clipPath(path);
+                scrim.setColor(Color.argb(Math.round(255 * Math.min(1f, scrimAlpha)),
+                        Color.red(surfaceBg), Color.green(surfaceBg), Color.blue(surfaceBg)));
+                c.drawRect(glassRect, scrim);
+                c.restore();
             }
-            c.restore();
 
-            if (rimOn) {
-                if (rimTop != r.top || rimBottom != r.bottom) {
-                    rimTop = r.top;
-                    rimBottom = r.bottom;
-                    rim.setShader(new LinearGradient(r.left, r.top, r.left, r.bottom,
-                            Color.argb(70, 255, 255, 255), Color.argb(14, 255, 255, 255), Shader.TileMode.CLAMP));
-                }
-                c.drawPath(path, rim);
-            }
+            if (rimOn) c.drawPath(path, rim);
         }
 
         void drawAccentUnderline(Canvas c, float left, float right, float y, float h) {
             accentLine.setColor(accent);
             c.drawRect(left, y, right, y + h, accentLine);
+        }
+    }
+
+    /** Flips bright neutral text to dark when a glass panel sits over a bright part of the backdrop (QWEA0 adaptive text). */
+    private static final class TextAdapt {
+        private final java.util.HashMap<TextView, Integer> orig = new java.util.HashMap<>();
+        private boolean adapted;
+
+        void apply(ViewGroup root, boolean overLight) {
+            if (overLight == adapted) return;
+            adapted = overLight;
+            walk(root);
+        }
+
+        private void walk(View v) {
+            if (v instanceof TextView) {
+                TextView t = (TextView) v;
+                if (adapted) {
+                    int c = t.getCurrentTextColor();
+                    if (!orig.containsKey(t)) orig.put(t, c);
+                    int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+                    int spread = Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+                    if (spread < 40 && r > 150 && g > 150 && b > 150) {
+                        int lum = (r * 77 + g * 150 + b * 29) >> 8;
+                        t.setTextColor(lum > 225 ? Color.rgb(16, 18, 28) : Color.rgb(62, 66, 82));
+                    }
+                } else {
+                    Integer o = orig.remove(t);
+                    if (o != null) t.setTextColor(o);
+                }
+            } else if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) walk(g.getChildAt(i));
+            }
         }
     }
 
@@ -366,7 +496,7 @@ public final class LiquidComponents {
             this.radiusPx = radiusPx;
             this.profile = profile;
             this.fill = fill;
-            this.scrim = scrim;
+            this.scrim = scrim > 0f ? scrim : Math.min(0.38f, Math.max(0.06f, fill * 1.1f));
             this.rim = rim;
             setWillNotDraw(false);
         }
@@ -393,12 +523,20 @@ public final class LiquidComponents {
         private final GlassPainter painter = new GlassPainter();
         private final PressFx fx = new PressFx(this);
         boolean primary;
+        private boolean lastOverLight;
 
         GlassButton(Context c) {
             super(c);
             setWillNotDraw(false);
             setBackground(null);
             setStateListAnimator(null);
+            setAllCaps(false);
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            setGravity(Gravity.CENTER);
+            setMinimumHeight(dp(44));
+            setPadding(dp(20), dp(10), dp(20), dp(10));
+            setTextColor(Color.WHITE);
             setOnTouchListener((v, e) -> {
                 int a = e.getActionMasked();
                 if (a == MotionEvent.ACTION_DOWN) { fx.down(e.getX(), e.getY()); pressScale(v, true, 1.03f); }
@@ -411,10 +549,18 @@ public final class LiquidComponents {
             int[] loc = new int[2];
             getLocationOnScreen(loc);
             float h = getHeight();
-            painter.draw(c, new RectF(0, 0, getWidth(), h), Math.min(h / 2f, dp(14)),
-                    primary ? 0.85f : 0.55f, primary ? 0.34f : 0.16f, 0f, true, loc, fx);
-            if (primary && accent != ACHROMATIC_ACCENT) {
-                painter.drawAccentUnderline(c, dp(10), getWidth() - dp(10), h - dp(2), dp(1));
+            RectF r = new RectF(0, 0, getWidth(), h);
+            float rad = Math.min(h / 2f, dp(26));
+            if (primary) {
+                painter.drawTinted(c, r, rad, 0.60f, 0.10f, accent, 0.52f, 0f, loc, fx);
+                if (!lastOverLight) { lastOverLight = true; setTextColor(Color.WHITE); }
+            } else {
+                painter.draw(c, r, rad, 0.55f, 0.10f, 0f, true, loc, fx);
+                boolean overLight = painter.overLight(r, loc);
+                if (overLight != lastOverLight) {
+                    lastOverLight = overLight;
+                    setTextColor(overLight ? Color.rgb(20, 20, 26) : Color.WHITE);
+                }
             }
             super.onDraw(c);
         }
@@ -436,6 +582,7 @@ public final class LiquidComponents {
         private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final String label;
         private boolean chosen;
+        private boolean overLight;
 
         GlassKey(Context c, String label, boolean chosen) {
             super(c);
@@ -443,7 +590,7 @@ public final class LiquidComponents {
             this.chosen = chosen;
             text.setTextAlign(Paint.Align.CENTER);
             text.setTextSize(dp(14));
-            text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+            text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             setMinimumHeight(dp(44));
         }
 
@@ -452,10 +599,20 @@ public final class LiquidComponents {
             invalidate();
         }
 
+        void setOverLight(boolean overLight) {
+            if (this.overLight == overLight) return;
+            this.overLight = overLight;
+            invalidate();
+        }
+
         @Override protected void onDraw(Canvas c) {
             Paint.FontMetrics fm = text.getFontMetrics();
             float y = getHeight() / 2f - (fm.ascent + fm.descent) / 2f;
-            text.setColor(chosen ? Color.rgb(250, 250, 252) : Color.rgb(188, 188, 196));
+            if (overLight) {
+                text.setColor(chosen ? Color.rgb(16, 18, 28) : Color.argb(150, 16, 18, 28));
+            } else {
+                text.setColor(chosen ? Color.WHITE : Color.argb(170, 255, 255, 255));
+            }
             c.drawText(label, getWidth() / 2f, y, text);
         }
     }
@@ -478,10 +635,10 @@ public final class LiquidComponents {
             int n = labels == null ? 0 : labels.length;
             this.selected = n == 0 ? -1 : Math.max(0, Math.min(selected, n - 1));
             inset = dp(4);
-            radiusOuter = dp(20);
-            radiusKey = dp(16);
+            radiusOuter = dp(24);
+            radiusKey = dp(20);
             setWillNotDraw(false);
-            setMinimumHeight(dp(48) + dp(12));
+            setMinimumHeight(dp(48) + dp(8));
             keys = new GlassKey[n];
             LinearLayout row = new LinearLayout(c);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -551,10 +708,13 @@ public final class LiquidComponents {
         @Override protected void onDraw(Canvas c) {
             int[] loc = new int[2];
             getLocationOnScreen(loc);
-            well.draw(c, new RectF(0, 0, getWidth(), getHeight()), radiusOuter, 0.55f, 0.30f, 0.18f, true, loc, null);
+            RectF whole = new RectF(0, 0, getWidth(), getHeight());
+            well.draw(c, whole, radiusOuter, 0.35f, 0.30f, 0f, true, loc, null);
+            boolean overLight = well.overLight(whole, loc);
+            for (GlassKey k : keys) k.setOverLight(overLight);
             if (selected >= 0 && animWidth > 0f) {
                 RectF k = new RectF(animLeft + inset, inset, animLeft + animWidth - inset, getHeight() - inset);
-                capsule.draw(c, k, radiusKey, 0.85f, 0.52f, 0f, true, loc, null);
+                capsule.draw(c, k, radiusKey, 0.85f, 0.12f, 0f, true, loc, null);
             }
             super.onDraw(c);
         }
@@ -567,8 +727,8 @@ public final class LiquidComponents {
 
         @Override protected void onDetachedFromWindow() {
             LAYERS.remove(this);
-            if (slide != null) slide.cancel();
             super.onDetachedFromWindow();
+            if (slide != null) slide.cancel();
         }
     }
 
@@ -579,6 +739,7 @@ public final class LiquidComponents {
     /** A glass frame that sizes to its content and paints its own bounds; no MATCH_PARENT surface child. */
     private static final class GlassFrame extends FrameLayout {
         private final GlassPainter painter = new GlassPainter();
+        private final TextAdapt adapt = new TextAdapt();
         private final float radiusPx, profile, fill, scrim;
         private boolean enter;
 
@@ -587,14 +748,16 @@ public final class LiquidComponents {
             this.radiusPx = radiusPx;
             this.profile = profile;
             this.fill = fill;
-            this.scrim = scrim;
+            this.scrim = scrim > 0f ? scrim : Math.min(0.38f, Math.max(0.06f, fill * 1.1f));
             setWillNotDraw(false);
         }
 
         @Override protected void onDraw(Canvas c) {
             int[] loc = new int[2];
             getLocationOnScreen(loc);
-            painter.draw(c, new RectF(0, 0, getWidth(), getHeight()), radiusPx, profile, fill, scrim, true, loc, null);
+            RectF r = new RectF(0, 0, getWidth(), getHeight());
+            painter.draw(c, r, radiusPx, profile, fill, scrim, true, loc, null);
+            adapt.apply(this, painter.overLight(r, loc));
             super.onDraw(c);
         }
 
@@ -628,6 +791,7 @@ public final class LiquidComponents {
     /** A bubble that materializes in (blur-to-sharp is the shader's job; here: rise, settle, stay). */
     private static final class GlassBubble extends FrameLayout {
         private final GlassPainter painter = new GlassPainter();
+        private final TextAdapt adapt = new TextAdapt();
         private final float radiusPx, profile, fill;
 
         GlassBubble(Context c, float radiusPx, float profile, float fill) {
@@ -638,10 +802,14 @@ public final class LiquidComponents {
             setWillNotDraw(false);
         }
 
+        private float autoScrim() { return Math.min(0.38f, Math.max(0.06f, fill * 1.1f)); }
+
         @Override protected void onDraw(Canvas c) {
             int[] loc = new int[2];
             getLocationOnScreen(loc);
-            painter.draw(c, new RectF(0, 0, getWidth(), getHeight()), radiusPx, profile, fill, 0f, true, loc, null);
+            RectF r = new RectF(0, 0, getWidth(), getHeight());
+            painter.draw(c, r, radiusPx, profile, fill, autoScrim(), true, loc, null);
+            adapt.apply(this, painter.overLight(r, loc));
             super.onDraw(c);
         }
 
@@ -669,26 +837,19 @@ public final class LiquidComponents {
         return v;
     }
 
-    /** 44dp minimum; press grows 3% and illuminates from the touch point, release springs back. */
+    /** 44dp minimum; pill capsule; press grows 3% and illuminates from the touch point, release springs back. */
     public static Button button(Context c, String label, boolean primary, Runnable onClick) {
         ensure(c);
         GlassButton b = new GlassButton(c);
         b.primary = primary;
         b.setText(label == null ? "" : label);
-        b.setAllCaps(false);
-        b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 14);
-        b.setTextColor(Color.rgb(246, 246, 249));
-        b.setTypeface(Typeface.DEFAULT, primary ? Typeface.BOLD : Typeface.NORMAL);
-        b.setGravity(Gravity.CENTER);
-        b.setMinimumHeight(dp(44));
-        b.setPadding(dp(16), dp(10), dp(16), dp(10));
         b.setOnClickListener(v -> { if (onClick != null) onClick.run(); });
         return b;
     }
 
-    /** glass-3 card, 24dp radius, readable floor and contact shadow. Title is a serif heading, body is secondary. */
+    /** Prismal-style glass card, 24dp radius: sans title, secondary body. */
     public static ViewGroup card(Context c, String title, String body) {
-        GlassFrame root = new GlassFrame(c, dp(24), 0.45f, 0.22f, 0.26f);
+        GlassFrame root = new GlassFrame(c, dp(24), 0.45f, 0.12f, 0f);
         root.enter = true;
         root.setPadding(dp(4), dp(4), dp(4), dp(8));
         LinearLayout content = new LinearLayout(c);
@@ -698,16 +859,16 @@ public final class LiquidComponents {
 
         TextView t = new TextView(c);
         t.setText(title == null ? "" : title);
-        t.setTextColor(Color.rgb(248, 248, 251));
-        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 25);
-        t.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        t.setTextColor(Color.rgb(250, 250, 252));
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 22);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         content.addView(t);
 
         TextView b = new TextView(c);
         b.setText(body == null ? "" : body);
-        b.setTextColor(Color.rgb(216, 216, 224));
-        b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 15);
-        b.setPadding(0, dp(14), 0, 0);
+        b.setTextColor(Color.rgb(220, 220, 232));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        b.setPadding(0, dp(12), 0, 0);
         content.addView(b);
 
         root.addView(content, match());
@@ -715,37 +876,35 @@ public final class LiquidComponents {
         return root;
     }
 
-    /** 64dp subtle lens (profile 0.25) with a crisp title composited on top. */
+    /** Pill bar with a crisp sans title composited on top. */
     public static ViewGroup bar(Context c, String title) {
-        FrameLayout root = glassFrame(c, 0f, 0.25f, 0.30f, 0.22f);
+        FrameLayout root = glassFrame(c, dp(32), 0.30f, 0.10f, 0f);
         TextView t = new TextView(c);
         t.setText(title == null ? "" : title);
-        t.setTextColor(Color.rgb(246, 246, 249));
-        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 19);
-        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        t.setTextColor(Color.rgb(250, 250, 252));
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         t.setGravity(Gravity.CENTER_VERTICAL);
-        t.setPadding(dp(16), 0, dp(16), 0);
+        t.setPadding(dp(18), 0, dp(18), 0);
         root.addView(t, match());
         root.setMinimumHeight(dp(64) + dp(12));
         return root;
     }
 
-    /** Recessed well with one morphing glass key; each segment has a 44dp touch target. */
+    /** Recessed pill with one morphing glass key; each segment has a 44dp touch target. */
     public static ViewGroup segmented(Context c, String[] labels, int selected, IntConsumer onSelect) {
         ensure(c);
         return new Segmented(c, labels, selected, onSelect);
     }
 
-    /** Liquid slider: a glass track, an accent fill and a 1.5x glass knob that squashes with drag velocity. */
+    /** Prismal-style slider: a 4dp track, an accent fill and a 26dp glass knob that squashes with drag velocity. */
     private static final class GlassSlider extends View {
-        private final GlassPainter well = new GlassPainter();
         private final GlassPainter knob = new GlassPainter();
         private final PressFx fx = new PressFx(this);
         private final FloatConsumer onChange;
         private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int trackH, knobR, pad;
         private float value;
         private float squash;
@@ -757,14 +916,11 @@ public final class LiquidComponents {
             super(c);
             this.value = Math.max(0f, Math.min(1f, value));
             this.onChange = onChange;
-            trackH = dp(12);
-            knobR = dp(11);
-            pad = dp(15);
+            trackH = dp(4);
+            knobR = dp(13);
+            pad = dp(16);
             setMinimumHeight(dp(44));
-            track.setColor(Color.argb(120, 8, 8, 8));
-            rim.setStyle(Paint.Style.STROKE);
-            rim.setStrokeWidth(1f);
-            rim.setColor(Color.argb(30, 255, 255, 255));
+            track.setColor(Color.argb(56, 255, 255, 255));
         }
 
         @Override protected void onMeasure(int wSpec, int hSpec) {
@@ -782,29 +938,22 @@ public final class LiquidComponents {
             int[] loc = new int[2];
             getLocationOnScreen(loc);
 
-            well.draw(c, new RectF(left, cy - trR, right, cy + trR), trR, 0.35f, 0.22f, 0f, false, loc, null);
-
+            c.drawRoundRect(new RectF(left, cy - trR, right, cy + trR), trR, trR, track);
             int a = Color.alpha(accent);
             int cr = Color.red(accent), cg = Color.green(accent), cb = Color.blue(accent);
-            fill.setColor(Color.argb(a == 0 ? 150 : Math.max(130, Math.min(190, a)), cr, cg, cb));
+            fill.setColor(Color.argb(a == 0 ? 255 : Math.max(200, a), cr, cg, cb));
             c.drawRoundRect(new RectF(left, cy - trR, Math.max(left + trR, x), cy + trR), trR, trR, fill);
-            c.drawRoundRect(new RectF(left, cy - trR, right, cy + trR), trR, trR, rim);
 
-            float sc = 1f + 0.5f * fx.press;
-            float rx = knobR * sc * (1f + 0.2f * squash);
-            float ry = knobR * sc * (1f - 0.14f * squash);
-            // Glow as three stepped discs: mask filters do not survive the hardware canvas.
+            float sc = 1f + 0.16f * fx.press;
+            float rx = knobR * sc * (1f + 0.16f * squash);
+            float ry = knobR * sc * (1f - 0.12f * squash);
             if (fx.press > 0.04f) {
-                halo.setColor(Color.argb(Math.round(40 * fx.press), cr, cg, cb));
-                c.drawCircle(x, cy, Math.max(rx, ry) * 1.85f, halo);
-                halo.setColor(Color.argb(Math.round(26 * fx.press), cr, cg, cb));
-                c.drawCircle(x, cy, Math.max(rx, ry) * 1.45f, halo);
-                halo.setColor(Color.argb(Math.round(14 * fx.press), cr, cg, cb));
-                c.drawCircle(x, cy, Math.max(rx, ry) * 1.12f, halo);
+                halo.setColor(Color.argb(Math.round(34 * fx.press), cr, cg, cb));
+                c.drawCircle(x, cy, Math.max(rx, ry) * 1.9f, halo);
             }
             fx.touchX = x;
             fx.touchY = cy;
-            knob.draw(c, new RectF(x - rx, cy - ry, x + rx, cy + ry), Math.min(rx, ry), 0.85f, 0.42f, 0f, true, loc, fx);
+            knob.draw(c, new RectF(x - rx, cy - ry, x + rx, cy + ry), Math.min(rx, ry), 0.90f, 0.10f, 0f, true, loc, fx);
         }
 
         private void setFromX(float x) {
@@ -886,7 +1035,7 @@ public final class LiquidComponents {
         }
     }
 
-    /** Liquid slider, normalised 0..1; the knob is real glass and reports every change while dragging. */
+    /** Prismal-style slider, normalised 0..1; the knob is real glass and reports every change while dragging. */
     public static View slider(Context c, float value, FloatConsumer onChange) {
         ensure(c);
         GlassSlider s = new GlassSlider(c, value, onChange);
@@ -894,10 +1043,19 @@ public final class LiquidComponents {
         return s;
     }
 
+    /** Prismal-style frosted panel that wraps caller content (settings rows, controls). */
+    public static ViewGroup panel(Context c, View content) {
+        ensure(c);
+        GlassFrame root = new GlassFrame(c, dp(22), 0.45f, 0.12f, 0f);
+        root.setPadding(dp(4), dp(4), dp(4), dp(8));
+        if (content != null) root.addView(content, match());
+        return root;
+    }
+
     /** Bottom-sheet glass with a top-lit edge and a settle-in spring. The caller's view is composited on top. */
     public static ViewGroup sheet(Context c, View content) {
         ensure(c);
-        GlassFrame root = new GlassFrame(c, dp(28), 0.35f, 0.30f, 0.16f);
+        GlassFrame root = new GlassFrame(c, dp(28), 0.35f, 0.12f, 0f);
         root.enter = true;
         root.setPadding(dp(4), dp(4), dp(4), dp(8));
         LinearLayout inner = new LinearLayout(c);
@@ -910,5 +1068,172 @@ public final class LiquidComponents {
         root.addView(inner, match());
         root.setMinimumHeight(dp(160) + dp(12));
         return root;
+    }
+
+    /** Material 3 Expressive default spatial spring (damping 0.8, stiffness 380) used by the droplet. */
+    private static final float SPRING_STIFFNESS = 380f;
+    private static final float SPRING_DAMPING = 2f * 0.8f * (float) Math.sqrt(SPRING_STIFFNESS);
+
+    /** Composer-style glass pool with a button droplet that pinches off like water when lifted (text present) and
+     *  merges back when it returns. The droplet moves with a spring so the neck thins, snaps and settles with a wobble. */
+    public static final class DropletBar extends FrameLayout {
+        private final GlassPainter painter = new GlassPainter();
+        private final RectF pool = new RectF();
+        private final RectF drop = new RectF();
+        private final TextView label;
+        private final int barH, travel, dropW, dropH, dropMargin;
+        private final float radius, profile, fill;
+        private float rise, vel, target;
+        private long lastNanos;
+        private boolean springing;
+        private boolean separated;
+        private boolean lastOverLight;
+        private Runnable onDropClick;
+
+        private final Choreographer.FrameCallback stepper = new Choreographer.FrameCallback() {
+            @Override public void doFrame(long nanos) {
+                float dt = lastNanos == 0 ? 0.016f : Math.min(0.032f, (nanos - lastNanos) / 1e9f);
+                lastNanos = nanos;
+                vel += (-SPRING_STIFFNESS * (rise - target) - SPRING_DAMPING * vel) * dt;
+                rise += vel * dt;
+                if (Math.abs(rise - target) < 0.5f && Math.abs(vel) < 4f) {
+                    rise = target;
+                    vel = 0f;
+                    springing = false;
+                } else {
+                    Choreographer.getInstance().postFrameCallback(this);
+                }
+                applyRise();
+                invalidate();
+            }
+        };
+
+        DropletBar(Context c, int barHDp, int travelDp, float radiusDp, float profile, float fill,
+                   int dropWDp, int dropHDp, int dropMarginDp) {
+            super(c);
+            ensure(c);
+            barH = dp(barHDp);
+            travel = dp(travelDp);
+            radius = dp(radiusDp);
+            this.profile = profile;
+            this.fill = fill;
+            dropW = dp(dropWDp);
+            dropH = dp(dropHDp);
+            dropMargin = dp(dropMarginDp);
+            setWillNotDraw(false);
+            label = new TextView(c);
+            label.setText("Send");
+            label.setTextColor(Color.WHITE);
+            label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            label.setGravity(Gravity.CENTER);
+            label.setClickable(true);
+            label.setOnClickListener(v -> { if (onDropClick != null) onDropClick.run(); });
+            addView(label, new FrameLayout.LayoutParams(dropW, dropH));
+        }
+
+        public void setOnDropClick(Runnable r) { onDropClick = r; }
+
+        /** Keeps the droplet label above content added later (the composer's EditText). */
+        public void bringDropToFront() { label.bringToFront(); }
+
+        public void setSeparated(boolean sep) {
+            if (separated == sep) return;
+            separated = sep;
+            target = sep ? travel : 0f;
+            if (reducedMotion) {
+                rise = target;
+                vel = 0f;
+                applyRise();
+                invalidate();
+                return;
+            }
+            lastNanos = 0;
+            if (!springing) {
+                springing = true;
+                Choreographer.getInstance().postFrameCallback(stepper);
+            }
+        }
+
+        public boolean isSeparated() { return separated; }
+
+        /** Test hook: freeze the rise at a 0..1 fraction so a screenshot can capture the neck mid-pinch. */
+        public void setRiseForTest(float fraction) {
+            springing = false;
+            Choreographer.getInstance().removeFrameCallback(stepper);
+            rise = Math.max(0f, Math.min(1f, fraction)) * travel;
+            vel = 0f;
+            separated = fraction > 0f;
+            applyRise();
+            invalidate();
+        }
+
+        private void applyRise() {
+            label.setTranslationY(-rise);
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            int w = getWidth();
+            if (w <= 0) return;
+            int left = w - dropMargin - dropW;
+            int top = travel + (barH - dropH) / 2;
+            label.layout(left, top, left + dropW, top + dropH);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            pool.set(0, travel, w, h);
+            float cy = pool.centerY() - rise;
+            drop.set(w - dropMargin - dropW, cy - dropH / 2f, w - dropMargin, cy + dropH / 2f);
+            float pinchGap = dp(10);
+            float gap = pool.top - drop.bottom;
+            float blendK;
+            if (gap <= 0f) {
+                blendK = dp(10);
+            } else if (gap < pinchGap) {
+                float f = 1f - gap / pinchGap;
+                blendK = 2f * gap + dp(10) * f * f;
+            } else {
+                blendK = 0f;
+            }
+            float stretch = Math.max(0f, Math.min(1f, Math.max(0f, gap) / pinchGap));
+            float wob = Math.max(0f, Math.min(1f, Math.abs(vel) / (dp(1) * 600f)));
+            float sx = 1f + 0.10f * stretch - 0.08f * wob;
+            float sy = 1f - 0.06f * stretch + 0.12f * wob;
+            RectF shape = new RectF(drop.centerX() - dropW * 0.5f * sx, drop.centerY() - dropH * 0.5f * sy,
+                    drop.centerX() + dropW * 0.5f * sx, drop.centerY() + dropH * 0.5f * sy);
+            int[] loc = new int[2];
+            getLocationOnScreen(loc);
+            painter.drawMerged(c, pool, radius, shape, Math.min(dropW, dropH) / 2f, blendK,
+                    profile, fill, 0f, true, loc, null);
+            boolean overLight = painter.overLight(drop, loc);
+            if (overLight != lastOverLight) {
+                lastOverLight = overLight;
+                label.setTextColor(overLight ? Color.rgb(20, 20, 26) : Color.WHITE);
+            }
+            super.onDraw(c);
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            LAYERS.add(this);
+            tick();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            LAYERS.remove(this);
+            Choreographer.getInstance().removeFrameCallback(stepper);
+            springing = false;
+            super.onDetachedFromWindow();
+        }
+    }
+
+    /** Glass pool + detachable droplet button. Height is barHeight + travel; add content into the bar area with a
+     *  top margin of {@code travelDp}. */
+    public static DropletBar dropletBar(Context c, int barHeightDp, int travelDp, float radiusDp, float profile,
+                                        float fill, int dropWidthDp, int dropHeightDp, int dropMarginDp) {
+        return new DropletBar(c, barHeightDp, travelDp, radiusDp, profile, fill, dropWidthDp, dropHeightDp, dropMarginDp);
     }
 }

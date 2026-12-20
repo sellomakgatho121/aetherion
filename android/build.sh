@@ -13,8 +13,8 @@ cd "$(dirname "$0")"
 SDK="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
 JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}"
 export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
-PLATFORM=35          # targetSdk
-COMPILE_PLATFORM=36  # compile against Android 16 APIs (Live Updates)
+PLATFORM=37          # targetSdk (Android 17)
+COMPILE_PLATFORM=37  # compile against Android 17 APIs
 BT="$SDK/build-tools/35.0.0"
 ANDROID_JAR="$SDK/platforms/android-$COMPILE_PLATFORM/android.jar"
 VERSION_NAME="${VERSION_NAME:-0.1.0}"
@@ -85,7 +85,7 @@ if [ "$DEVTOOLS" = 1 ]; then
   RES_ZIPS+=(build/res-devtools.zip)
 fi
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml -A assets \
-  --min-sdk-version 26 --target-sdk-version "$PLATFORM" \
+  --min-sdk-version 37 --target-sdk-version "$PLATFORM" \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
   --java build/gen -o build/unsigned.apk "${RES_ZIPS[@]}"
 

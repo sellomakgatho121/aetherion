@@ -25,3 +25,23 @@
   shayann07/liquidglass: Apache-2.0. Source: https://github.com/shayann07/liquidglass
 - The shader's two-lobe specular, rim glint and dispersion layout reference skydoves/Cloudy: Apache-2.0.
   Source: https://github.com/skydoves/Cloudy
+
+- The rebuilt AGSL liquid-glass lens in `android/src/com/omarqaterge/hermesmobile/GlassShader.java` (inverse-power bevel
+  refraction, 3-channel dispersion, adaptive tint, two-lobe specular/rim, touch bump and two-shape `sminPoly` merge) is
+  ported from QWEA0/Liquid-Glass-Android (`LENS_AGSL`, LiquidGlassV2): MIT, Copyright (c) Kyant0. Source:
+  https://github.com/QWEA0/Liquid-Glass-Android
+- Liquid-glass component/slider/segmented recipes in `android/src/com/omarqaterge/hermesmobile/LiquidComponents.java`
+  reference PrismalAGSL (slider/segmented look) and Cloudy glass recipes: PrismalAGSL MIT, Copyright (c) Kyant0
+  (https://github.com/Kyant0/PrismalAGSL); Cloudy Apache-2.0 (https://github.com/skydoves/Cloudy).
+- Droplet separation / water-neck merge (`sminPoly`, `DropletBar`) was informed by glisse (MIT, Copyright (c) 2026
+  Nekogel, https://github.com/creativoma/glisse) and the liquid-glass-react merge concept (MIT, rdev,
+  https://github.com/rdev/liquid-glass-react).
+- Bundled wallpaper references in `android/assets/wallpapers/` are used as visual backdrops recoloured at runtime by the
+  app palette (not redistributed as standalone wallpaper products): iOS 26 / iOS 27 / macOS Sonoma / macOS Ventura /
+  Apple Park / architecture / pond / rainbow / Clarus stills are Apple reference imagery; `kyant.webp` is from
+  Kyant0/AndroidLiquidGlass wallpaper assets (Apache-2.0, https://github.com/Kyant0/AndroidLiquidGlass);
+  `prismal*.jpg` reference Prismal (MIT, https://github.com/Kyant0/Prismal). Remove/replace any asset if its licence
+  requires it for your distribution.
+- Hermux skin/theme catalogue bundled as `android/assets/hermes-skins-catalog.json` is derived from
+  bchop-studio/hermes-skins-pack (`themes.json`): MIT, Copyright (c) 2026 bchop-studio. Source:
+  https://github.com/bchop-studio/hermes-skins-pack
