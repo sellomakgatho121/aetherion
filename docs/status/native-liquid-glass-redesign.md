@@ -3,6 +3,9 @@
 ## Goal
 Every UI surface in Aetherion wears the Liquid Glass material and follows one Appearances pipeline: dark/light/system, Hermux skins/themes, Material You and wallpaper, with no functionality loss.
 
+## Standard (owner, 2026-12-20) — the WebView must match or exceed native
+The WebView React app (the interface the owner uses) must meet or beat the native `NativeChat` Liquid Glass design in **both** visual beauty and Liquid-UI functionality. Native is the reference floor, not a separate product: real lens optics (bevel refraction, rim dispersion, specular/rim light, adaptive tint), the `smin` droplet neck, scroll-driven spring top-bar morph, honest Reduce Transparency / Increase Contrast / Reduce Motion, and legible text over a real wallpaper. The WebView may not settle for flat dark cards with blur-as-refraction. Every batch is accepted only if the verifier confirms the WebView is at least at that standard, then looks for where it exceeds it.
+
 ## Target correction (2026-12-20, owner)
 The **WebView React UI in `MainActivity`** is the interface the owner actually uses (chat, drawer, marketplace, settings, models, appearance — 23 screenshots in `~/Screenshots for you`). All redesign work must land in `web/`. The native `NativeChat` interface is a separate screen the owner does not use; the native batches 1–2 were built on the wrong surface. Web-facing changes from those batches (OpenUI card glass, CSS token sweep) are the only ones that reached the owner's UI. From now on: WebView first; native work only if it serves the WebView shell (transparent WebView over a wallpaper). The Design Verifier runs live on the WebView UI against the owner's screenshots, every cycle.
 
@@ -53,7 +56,9 @@ From the live verifier against the owner's 23 screenshots (full mandated critiqu
 | Reduce Transparency fallback is a partial selector list | `styles.css:4780` | major | H |
 | Sub-44px targets; dead GlassContainer/union API; emoji in canvas empty state | `styles.css:852,3146,3221`, `GlassSurface.tsx` | minor | M |
 
-Verifier top 5: (1) real wallpaper behind WebView + palette into `--gl-*`; (2) displacement instead of blur-as-refraction, restore rim dispersion, ship 100% sliders; (3) stop accent-flooding panes, derive tint from backdrop; (4) port droplet neck + spring top-bar morph + use `unionId`; (5) composited-contrast check, token-level Reduce Transparency, 44px targets.
+**Native parity scorecard (live verifier, owner's 23 screenshots): 0 EXCEEDS · 1 MATCHES (Reduce Motion) · 12 FALL SHORT.** Falling short: lens refraction, rim dispersion, specular/light direction, adaptive backdrop tint, wallpaper+backdrop, droplet neck, scroll morph, spring motion, Reduce Transparency, Increase Contrast, legibility, touch targets. Native is the floor; "flat dark cards with blur-as-refraction" fails the gate.
+
+Verifier top 5: (1) real wallpaper behind WebView + palette into `--gl-*` (unblocks 6 of 12 failing rows — the gating change); (2) displacement instead of blur-as-refraction, restore rim dispersion, ship 100% sliders; (3) stop accent-flooding panes, derive tint from backdrop; (4) port droplet neck + spring top-bar morph + use `unionId`; (5) composited-contrast check, token-level Reduce Transparency, Increase Contrast bridge, 44px targets.
 
 ### Batch 4 (old native rows — deprioritised, kept for record) — high impact / medium effort
 | surface | file | status | impact | effort |
