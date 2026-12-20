@@ -50,9 +50,9 @@ public final class LiquidComponents {
     private static final float[] INTENSITY = { 1f, 1f, 1f };
     private static final CopyOnWriteArrayList<View> LAYERS = new CopyOnWriteArrayList<>();
     private static final Matrix MATRIX = new Matrix();
-    /** Fixed upper-left light and a rim-only chromatic split; both are art direction, never user controls. */
+    /** Fixed upper-left light and the measured device-matched dispersion (0.018 regular to 0.030 clear). */
     private static final float LIGHT_ANGLE = -2.16f;
-    private static final float DISPERSION = 0.14f;
+    private static final float DISPERSION = 0.03f;
 
     private static Bitmap backdrop;
     private static float backdropK = 1f;
@@ -192,7 +192,7 @@ public final class LiquidComponents {
         Choreographer.getInstance().removeFrameCallback(FRAME);
     }
 
-    /** A view's touch state: 0..1 press strength and where the finger landed, fed to the shader's touch bulge. */
+    /** A view's touch state: 0..1 press strength and where the finger landed, fed to the shader's touch magnifier. */
     private static final class PressFx {
         private final View owner;
         private float press;
@@ -222,7 +222,7 @@ public final class LiquidComponents {
         }
     }
 
-    /** Press = grow + illuminate, never shrink: glass lifts toward the finger on touch and springs back. */
+    /** Press = grow + measured 0.06 luminance lift, never shrink: glass lifts toward the finger and springs back. */
     private static void pressScale(View v, boolean down, float grow) {
         if (reducedMotion) return;
         v.animate().cancel();

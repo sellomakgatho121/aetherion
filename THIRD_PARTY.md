@@ -20,3 +20,8 @@
 - Speech models the app downloads when you ask (not in the APK), each under its own licence, shown on its card:
   Moonshine Base and Tiny (English): MIT, Copyright (c) Useful Sensors, Inc. (Moonshine AI); NeMo FastConformer
   streaming (English): CC BY 4.0, NVIDIA; Zipformer streaming (English): Apache-2.0, k2-fsa; Silero VAD: MIT, Silero Team.
+- Liquid-glass optic recipes in `android/src/com/omarqaterge/hermesmobile/GlassShader.java` (superellipse bevel with
+  Snell refraction, measured dispersion strength, press luminance lift and touch magnifier) adapted from
+  shayann07/liquidglass: Apache-2.0. Source: https://github.com/shayann07/liquidglass
+- The shader's two-lobe specular, rim glint and dispersion layout reference skydoves/Cloudy: Apache-2.0.
+  Source: https://github.com/skydoves/Cloudy

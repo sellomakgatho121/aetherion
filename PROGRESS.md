@@ -13,7 +13,7 @@ work items; this file is the human-readable snapshot.
 
 | Phase | State | Notes |
 |---|---|---|
-| Design system (first pass) | Done | `GlassShader` v2 AGSL lens + `LiquidComponents`: surface, button, card, bar, segmented, slider, sheet; 44dp targets, reduced-motion guard. |
+| Design system (first pass) | Done | `GlassShader` v3 AGSL lens (Snell bevel, measured 0.03 dispersion, press lift + touch magnifier) + `LiquidComponents`: surface, button, card, bar, segmented, slider, sheet; 44dp targets, reduced-motion guard. |
 | P0 — Native chat | In verification | Chat header, bubbles, composer/Send, failed-turn cards, tool rows, streaming events, skin accent and the Glass & motion sheet built and captured on the test phone. Drawer, session search/list and session actions built; drawer opened on device 2026-12-20. Remaining: verify session actions and back/scrim closing, device-check the approval sheet, port the clarify / masked secret / sudo / OTP sheets, mic key, and a live streamed turn. |
 | P1 — Native pages and Settings | Not started | Hub, Skills, Memory, Cron, Files, Projects, Marketplace, Gallery, Bots; Settings hub and 10 sub-pages including a native Appearance page with Glass & motion controls. |
 | P2 — Native rich content | Not started | Markdown, code, diff, media, OpenUI with legibility-first glass. |
@@ -30,7 +30,7 @@ approvals, background survival).
 
 - **Aetherion identity:** renamed from Hermes Mobile, full-bleed adaptive icon, internal names and dual-named wire
   protocol (`/aetherion/*` and `/hermux/*`, `X-Aetherion-*` and `X-Hermux-*` both accepted).
-- **Native glass:** `GlassShader.java`, `LiquidComponents.java`, `NativeChat.java` (P0), `NativeApi.java`,
+- **Native glass:** `GlassShader.java` (v3), `LiquidComponents.java`, `NativeChat.java` (P0), `NativeApi.java`,
   `Gateway.java`, `HermesSkin.java`, `SkinPalette.java`, `GlassLab.java`, `LiquidDemo.java`.
 - **This repository:** standalone history started 2026-12-20.
 
