@@ -49,11 +49,15 @@ export const setLiveMuted = (liveMuted: boolean): void => set({ liveMuted })
 export const liveBridge: {
   active: boolean
   onReply: (text: string) => void
+  /** Streamed reply text (text deltas only, not reasoning): live mode speaks it clause by clause. */
+  onDelta: (text: string) => void
+  /** Hermes started a tool call: live mode may say a short filler while it works. */
+  onTool: (name: string) => void
   /** An approval arrived: live mode reads it out and listens for "allow" / "deny" (the sheet shows too). */
   onApproval: (req: import('@hermes/shared/json-rpc-channel').ServerRequest) => void
   /** Ends live mode (set by live.ts; gateway calls it when you open another chat). */
   stop: () => void
-} = { active: false, onReply: () => {}, onApproval: () => {}, stop: () => {} }
+} = { active: false, onReply: () => {}, onDelta: () => {}, onTool: () => {}, onApproval: () => {}, stop: () => {} }
 const ttsDone = new Set<() => void>()
 export const onTtsDone = (fn: () => void): (() => void) => (ttsDone.add(fn), () => ttsDone.delete(fn))
 
@@ -77,6 +81,9 @@ window.__hmVoice = (kind, text) => {
       if (isStaleDone(text, !!state.player?.paused, reseekUntil, Date.now())) break // our own pause, or the speech a seek / speed just replaced
       nativePausedAt = null
       stopSegments()
+      streaming = false
+      browserStream = false
+      browserDone = false
       set({ speakingId: null, player: null })
       ttsDone.forEach(f => f())
       break
@@ -142,6 +149,9 @@ window.__hmVoice = (kind, text) => {
     case 'error':
       if (text.startsWith('tts-') || text === 'voices-failed') {
         // read-aloud, not dictation: never hand it to the dictation listener (it showed "Voice input failed")
+        streaming = false
+        browserStream = false
+        browserDone = false
         set({ speakingId: null, player: null })
         toast(voiceErrorText(text), 'error', 8000)
         break
@@ -207,6 +217,13 @@ export function speakable(md: string): string {
 let playText = ''
 let playFrom = 0
 let reseekUntil = 0
+// A Live reply read clause by clause (startStreamSpeech / appendStreamSpeech / endStreamSpeech): native `speak` gets
+// stream / append / end flags instead of a new bridge method.
+let streaming = false
+let streamId = ''
+// Browser fallback for a streamed reading: pieces queue as utterances; tts-done fires when the stream closed and the last one ended.
+let browserStream = false
+let browserDone = false
 // The utterance the browser speech engine is reading now (the fallback without the native shell); events of any other one are stale.
 let browserUtterance: SpeechSynthesisUtterance | null = null
 // Where Voice.java holds its paused place (absolute position), so a resume can just say 'play'; null = it has none
@@ -265,7 +282,38 @@ function tickSegment(): void {
   setPos(estimatePos(seg, Date.now(), paceOf(cps, ttsConfig().rate)))
 }
 
+function speakCfg(id: string, from: number, extra?: Record<string, boolean>): string {
+  const chat = getState().active
+  // notify: the "Reading aloud" card with pause / skip / stop (not for the Settings voice test)
+  return JSON.stringify({ ...ttsConfig(), base: from, notify: id !== 'test', title: chat?.title || '', session: chat?.storedId || '', ...extra })
+}
+
+function browserPiece(text: string, from: number): void {
+  const u = new SpeechSynthesisUtterance(text)
+  u.rate = ttsConfig().rate
+  u.onboundary = e => state.player && !state.player.paused && setPos(Math.min(playText.length, from + e.charIndex))
+  browserUtterance = u
+  browserDone = false
+  u.onend = u.onerror = () => {
+    // An utterance that cancel() replaced (seek, speed, stop) reports its end later: only the current one counts.
+    if (u !== browserUtterance || state.player?.paused) return
+    if (streaming) {
+      browserDone = true // the stream may still append more clauses
+      return
+    }
+    const wasStream = browserStream
+    browserStream = false
+    browserUtterance = null
+    set({ speakingId: null, player: null })
+    if (wasStream) ttsDone.forEach(f => f())
+  }
+  speechSynthesis.speak(u)
+}
+
 function say(id: string, from: number, reseek = false): void {
+  streaming = false
+  browserStream = false
+  browserDone = false
   reseekUntil = reseekDeadline(reseek, Date.now())
   stopSegments()
   if (!reseek) cps = 0
@@ -274,23 +322,10 @@ function say(id: string, from: number, reseek = false): void {
   nativePausedAt = null
   set({ speakingId: id, player: showPlayer(id) ? { id, total: playText.length, pos: from, paused: false } : null })
   const n = native()
-  if (n?.speak) {
-    // notify: the "Reading aloud" card with pause / skip / stop (not for the Settings voice test)
-    const chat = getState().active
-    n.speak(text, JSON.stringify({ ...ttsConfig(), base: from, notify: id !== 'test', title: chat?.title || '', session: chat?.storedId || '' }))
-  }
+  if (n?.speak) n.speak(text, speakCfg(id, from))
   else if ('speechSynthesis' in window) {
     speechSynthesis.cancel()
-    const u = new SpeechSynthesisUtterance(text)
-    u.rate = ttsConfig().rate
-    u.onboundary = e => state.player && !state.player.paused && setPos(Math.min(playText.length, from + e.charIndex))
-    browserUtterance = u
-    u.onend = u.onerror = () => {
-      // An utterance that cancel() replaced (seek, speed, stop) reports its end later: only the current one counts.
-      if (u !== browserUtterance || state.player?.paused) return
-      set({ speakingId: null, player: null })
-    }
-    speechSynthesis.speak(u)
+    browserPiece(text, from)
   } else set({ speakingId: null, player: null })
 }
 
@@ -301,7 +336,69 @@ export function speak(id: string, markdown: string): void {
   say(id, 0)
 }
 
+/** Start a Live reply read clause by clause: more text arrives with `appendStreamSpeech`, then `endStreamSpeech`. */
+export function startStreamSpeech(id: string, markdown: string): boolean {
+  const text = speakable(markdown).trim()
+  if (!text) return false
+  streaming = true
+  streamId = id
+  playText = text
+  playFrom = 0
+  reseekUntil = reseekDeadline(false, Date.now())
+  stopSegments()
+  cps = 0
+  nativePausedAt = null
+  browserDone = false
+  set({ speakingId: id, player: showPlayer(id) ? { id, total: playText.length, pos: 0, paused: false } : null })
+  const n = native()
+  if (n?.speak) n.speak(text, speakCfg(id, 0, { stream: true }))
+  else if ('speechSynthesis' in window) {
+    speechSynthesis.cancel()
+    browserStream = true
+    browserPiece(text, 0)
+  } else {
+    streaming = false
+    browserStream = false
+    set({ speakingId: null, player: null })
+    return false
+  }
+  return true
+}
+
+/** Add the next clause(s) of the streamed reply; the shell queues them after what is already being read. */
+export function appendStreamSpeech(markdown: string): void {
+  if (!streaming) return
+  const text = speakable(markdown).trim()
+  if (!text) return
+  const from = playText ? playText.length + 1 : 0
+  playText = playText ? `${playText} ${text}` : text
+  if (state.player) set({ player: { ...state.player, total: playText.length } })
+  const n = native()
+  if (n?.speak) n.speak(text, speakCfg(streamId, 0, { append: true }))
+  else if ('speechSynthesis' in window) browserPiece(text, from)
+}
+
+/** No more clauses: let the shell finish the reading (tts-done) once the queued audio ends. */
+export function endStreamSpeech(): void {
+  if (!streaming) return
+  streaming = false
+  const n = native()
+  if (n?.speak) n.speak('', speakCfg(streamId, 0, { end: true }))
+  else if ('speechSynthesis' in window) {
+    if (browserDone) {
+      browserDone = false
+      browserStream = false
+      browserUtterance = null
+      set({ speakingId: null, player: null })
+      ttsDone.forEach(f => f())
+    }
+  }
+}
+
 export function stopSpeaking(): void {
+  streaming = false
+  browserStream = false
+  browserDone = false
   const n = native()
   if (n?.stopSpeaking) n.stopSpeaking()
   else if ('speechSynthesis' in window) {
@@ -378,6 +475,9 @@ export function voiceInputAvailable(): boolean {
 
 export function startListening(cb: Listener): void {
   onSpeech = cb
+  streaming = false
+  browserStream = false
+  browserDone = false
   set({ speakingId: null, player: null })
   native()?.startListening?.()
 }

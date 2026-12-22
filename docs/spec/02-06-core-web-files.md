@@ -71,6 +71,7 @@ These files carry the plumbing every screen uses. Screens are in 3.
   builds its 37 language definitions once per setting: the plugin itself builds them each time it joins a processor,
   and `react-markdown` makes a processor for every drawing of every message.
 - `player.ts` — the read-aloud player's decisions as pure functions (phases, stale `tts-done`, pace, position, pause/resume place); `voice.ts` calls them and keeps the bridge, timers and store (see 3.11).
+- `livespeech.ts` — Live mode's clause stream and filler policy as pure functions: `createClauseStream` (a `ClauseStream` with `raw`, `push`, `boundary` and `finish`) cuts streamed Markdown into speakable clauses, with `FILLER_DELAY_MS` (450 ms), `fillerForTool(name, turn)` and `toolForFiller(current, next)` choosing the short line said while a tool runs; `live.ts` owns the timers and bridge calls (3.11).
 - `health.ts` — the header dot and status sheet data: `checkHealth` (ping `gateway.ping` with 8 s timeout, plus
   `GET /api/status` without `profile=`), `startHealthPolling` (2.5; returns false when it was already running, so `App` asks for only a ping on a reconnect and the full status is sent once at start-up), `dotState`: `wait` while connecting, `err`
   when not open, `warn` when the status call failed, the dashboard or storage component isn't ok/unknown, or disk

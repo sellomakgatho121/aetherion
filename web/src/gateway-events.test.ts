@@ -4,6 +4,7 @@
 // hub, with no socket, and check the items the chat would show.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { client } from './gateway'
+import { liveBridge } from './voice'
 import { getState, setState, type ActiveSession, type ChatItem } from './store'
 
 const RT = 'rt-ev'
@@ -150,5 +151,32 @@ describe('events of other chats', () => {
   test('the stored id counts as the open chat too', () => {
     emit('message.start', {}, STORED)
     expect(getState().active!.running).toBe(true)
+  })
+})
+
+describe('Live mode hooks', () => {
+  test('text deltas and tool calls reach liveBridge while Live is active', () => {
+    const deltas: string[] = []
+    const tools: string[] = []
+    liveBridge.active = true
+    liveBridge.onDelta = t => deltas.push(t)
+    liveBridge.onTool = n => tools.push(n)
+    try {
+      emit('message.start')
+      emit('message.delta', { text: 'Hello ' })
+      emit('message.delta', { text: 'there.' })
+      vi.advanceTimersByTime(100) // the batched deltas
+      expect(deltas).toEqual(['Hello there.'])
+      emit('tool.generating', { name: 'read_file' })
+      emit('tool.start', { tool_id: 'call_live', name: 'read_file', context: 'note.txt', args: {} })
+      expect(tools).toEqual(['read_file', 'read_file'])
+      emit('reasoning.delta', { text: 'not spoken' })
+      vi.advanceTimersByTime(100)
+      expect(deltas).toEqual(['Hello there.'])
+    } finally {
+      liveBridge.active = false
+      liveBridge.onDelta = () => {}
+      liveBridge.onTool = () => {}
+    }
   })
 })

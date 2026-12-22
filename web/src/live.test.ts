@@ -1,28 +1,36 @@
 // @vitest-environment happy-dom
 // Live mode leaving the screen: the microphone closes, a reply being read keeps playing.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { FILLER_DELAY_MS } from './livespeech'
 
 const voice = vi.hoisted(() => ({
   hear: null as null | ((kind: string, t: string) => void),
   over: false, // the phone app can listen while it speaks
   overCalls: 0,
-  bridge: { active: false, onReply: (_t: string) => {}, onApproval: (_r: unknown) => {}, stop: () => {} }
+  tts: null as null | (() => void), // the onTtsDone listener live.ts registered
+  bridge: { active: false, onReply: (_t: string) => {}, onDelta: (_t: string) => {}, onTool: (_n: string) => {}, onApproval: (_r: unknown) => {}, stop: () => {} }
 }))
 vi.mock('./voice', () => ({
   canListenOver: () => voice.over,
   liveBridge: voice.bridge,
-  onTtsDone: () => () => {},
+  onTtsDone: (fn: () => void) => {
+    voice.tts = fn
+    return () => {}
+  },
   setLiveMuted: () => {},
   setLivePhase: () => {},
   speak: vi.fn(),
   speakable: (t: string) => t,
-  startListening: (cb: (kind: string, t: string) => void) => {
+  startListening: vi.fn((cb: (kind: string, t: string) => void) => {
     voice.hear = cb
-  },
-  startListeningOver: (cb: (kind: string, t: string) => void) => {
+  }),
+  startListeningOver: vi.fn((cb: (kind: string, t: string) => void) => {
     voice.overCalls++
     voice.hear = cb
-  },
+  }),
+  startStreamSpeech: vi.fn(() => true),
+  appendStreamSpeech: vi.fn(),
+  endStreamSpeech: vi.fn(),
   stopListening: vi.fn(),
   stopSpeaking: vi.fn(),
   voiceErrorText: (t: string) => t,
@@ -274,5 +282,118 @@ describe('a phone-data request is never answered by voice', () => {
     vi.advanceTimersByTime(live.getLivePause() * 1000 + 10)
     expect(gw.answerRequest).not.toHaveBeenCalled()
     expect(gw.sendPrompt).not.toHaveBeenCalled()
+  })
+})
+
+describe('Streaming replies and fillers in Live mode', () => {
+  let gw: typeof import('./gateway')
+  const send = async (text = 'what is the news') => {
+    voice.hear!('final', text)
+    vi.advanceTimersByTime(live.getLivePause() * 1000)
+  }
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    gw = await import('./gateway')
+    vi.mocked(gw.sendPrompt).mockClear()
+    vi.mocked(v.speak).mockClear()
+    vi.mocked(v.startStreamSpeech).mockClear()
+    vi.mocked(v.appendStreamSpeech).mockClear()
+    vi.mocked(v.endStreamSpeech).mockClear()
+    vi.mocked(v.stopSpeaking).mockClear()
+    vi.mocked(v.stopListening).mockClear()
+    vi.mocked(v.startListening).mockClear()
+    voice.tts = null
+    voice.over = false
+    voice.overCalls = 0
+    live.startLive()
+    vi.mocked(v.startListening).mockClear()
+    await send()
+  })
+  afterEach(() => {
+    live.stopLive()
+    vi.useRealTimers()
+  })
+
+  test('each complete clause starts or appends the streamed reading; the final reply closes the stream', () => {
+    voice.bridge.onDelta('Hello there. ')
+    expect(v.startStreamSpeech).toHaveBeenCalledWith('live', 'Hello there.')
+    expect(v.appendStreamSpeech).not.toHaveBeenCalled()
+    voice.bridge.onDelta('How are you? ')
+    expect(v.appendStreamSpeech).toHaveBeenCalledWith('How are you?')
+    voice.bridge.onReply('Hello there. How are you?')
+    expect(v.endStreamSpeech).toHaveBeenCalledTimes(1)
+    expect(v.speak).not.toHaveBeenCalled()
+  })
+
+  test('a filler plays after 450 ms if no clause started, chosen from the tool, once per turn', () => {
+    vi.advanceTimersByTime(FILLER_DELAY_MS - 1)
+    expect(v.speak).not.toHaveBeenCalled()
+    voice.bridge.onTool('web_search')
+    vi.advanceTimersByTime(2)
+    expect(v.speak).toHaveBeenCalledWith('live', 'Let me look that up.')
+    voice.tts?.() // the filler finished: still thinking, not listening yet
+    expect(v.startListening).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(2000)
+    expect(v.speak).toHaveBeenCalledTimes(1)
+  })
+
+  test('a clause before 450 ms cancels the filler', () => {
+    voice.bridge.onDelta('Hi. ')
+    vi.advanceTimersByTime(2000)
+    expect(v.speak).not.toHaveBeenCalled()
+    expect(v.startStreamSpeech).toHaveBeenCalledWith('live', 'Hi.')
+  })
+
+  test('a streamed reply listens again only after it ended and its speech finished', () => {
+    voice.bridge.onDelta('First. ')
+    voice.bridge.onDelta('Second. ')
+    voice.bridge.onReply('First. Second.')
+    expect(v.endStreamSpeech).toHaveBeenCalledTimes(1)
+    vi.mocked(v.startListening).mockClear()
+    voice.tts?.()
+    expect(v.startListening).toHaveBeenCalledTimes(1)
+  })
+
+  test('tts-done while the reply is still streaming is ignored', () => {
+    voice.bridge.onDelta('First. ')
+    vi.mocked(v.startListening).mockClear()
+    voice.tts?.()
+    expect(v.startListening).not.toHaveBeenCalled()
+  })
+
+  test('a tool call flushes the clause before it and starts a new message', () => {
+    voice.bridge.onDelta('Let me check that')
+    voice.bridge.onTool('read_file')
+    expect(v.startStreamSpeech).toHaveBeenCalledWith('live', 'Let me check that')
+    voice.bridge.onReply('It is sunny.')
+    expect(v.appendStreamSpeech).toHaveBeenCalledWith('It is sunny.')
+    expect(v.endStreamSpeech).toHaveBeenCalledTimes(1)
+  })
+
+  test('the final reply adds only a tail the stream missed', () => {
+    voice.bridge.onDelta('Hello ')
+    expect(v.startStreamSpeech).not.toHaveBeenCalled()
+    voice.bridge.onReply('Hello world.')
+    expect(v.startStreamSpeech).toHaveBeenCalledWith('live', 'Hello world.')
+    expect(v.endStreamSpeech).toHaveBeenCalledTimes(1)
+  })
+
+  test('interrupting a streamed reply stops it and ignores its later deltas', () => {
+    voice.bridge.onDelta('First. ')
+    vi.mocked(v.stopSpeaking).mockClear()
+    vi.mocked(v.appendStreamSpeech).mockClear()
+    live.interruptLive()
+    expect(v.stopSpeaking).toHaveBeenCalled()
+    voice.bridge.onDelta('Second. ')
+    expect(v.appendStreamSpeech).not.toHaveBeenCalled()
+  })
+
+  test('leaving the app mid-stream closes the stream so the queued audio ends cleanly', () => {
+    voice.bridge.onDelta('First. ')
+    vi.mocked(v.endStreamSpeech).mockClear()
+    vi.mocked(v.stopSpeaking).mockClear()
+    live.stopLive({ keepSpeech: true })
+    expect(v.endStreamSpeech).toHaveBeenCalledTimes(1)
+    expect(v.stopSpeaking).not.toHaveBeenCalled()
   })
 })

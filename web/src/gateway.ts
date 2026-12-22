@@ -1522,6 +1522,7 @@ function flushDeltas(): void {
   pending = { id: p.id, text: '', reasoning: '' }
   if (!p.id || (!p.text && !p.reasoning)) return
   patchItem(p.id, it => (it.kind === 'assistant' ? { ...it, text: it.text + p.text, reasoning: it.reasoning + p.reasoning } : it))
+  if (p.text && liveBridge.active) liveBridge.onDelta(p.text)
   if (stream.ms > 400) {
     const tps = estTps()
     if (tps !== getState().active?.tps) updateActive(() => ({ tps }))
@@ -1653,6 +1654,7 @@ client.onEvent((ev: GatewayEvent) => {
     case 'tool.generating': {
       closeAssistant()
       const name = String(payload.name || 'tool')
+      if (liveBridge.active) liveBridge.onTool(name)
       // Plugin tools (canvas) stream under the generic name until tool.start; a long one is a document being written.
       if (name === 'canvas' || name === 'tool_call' || name === 'mcp__tool_call') canvasWritingStarted()
       pushItem({ kind: 'tool', id: newId('tg'), name, status: 'generating' })
@@ -1661,6 +1663,7 @@ client.onEvent((ev: GatewayEvent) => {
     case 'tool.start': {
       closeAssistant()
       const p = payload as unknown as ToolStartPayload
+      if (liveBridge.active) liveBridge.onTool(p.name)
       const cur = getState().active!.items
       // Deferred/plugin tools stream as a generic "tool_call": the real name only arrives with tool.start.
       const gens = [...cur].reverse().filter(i => i.kind === 'tool' && i.status === 'generating')

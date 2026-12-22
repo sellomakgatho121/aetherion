@@ -261,4 +261,40 @@ module.exports = async t => {
     await sp.getByText(/The on-device speech model couldn’t start/).waitFor({ timeout: 2000 }).then(() => check(true, 'a model that fails to start is explained in a toast'), () => check(false, 'a model that fails to start is explained in a toast'))
     await sp.close()
   }
+
+  // ── Live mode streams a reply clause by clause and fills a slow start with a short line ──
+  {
+    const lp = await browser.newPage({ viewport: { width: 375, height: 812 } })
+    lp.on('pageerror', e => {
+      console.log('PAGEERROR (live streaming)', e.message)
+      fail()
+    })
+    await lp.addInitScript(nativeShell)
+    await lp.goto(WEB + '/')
+    await lp.getByPlaceholder('Message Aetherion').waitFor({ timeout: 15000 })
+    await lp.evaluate(() => localStorage.setItem('hm.live.pause', '0.5'))
+    await lp.evaluate(() => window.hermesShortcut('live'))
+    await lp.waitForFunction(() => window.__nativeCalls.includes('startListening'), null, { timeout: 5000 })
+    await lp.evaluate(() => window.__hmVoice('final', 'live stream'))
+    const bar = lp.locator('.live-bar')
+    // 450 ms after sending, with a tool running and no reply clause yet, one filler is read
+    await lp.waitForFunction(() => (window.__spoken || []).includes('Let me look that up.'), null, { timeout: 5000 })
+      .then(() => check(true, 'live stream: a filler is read while Hermes works'), () => check(false, 'live stream: a filler is read while Hermes works'))
+    const fillerCfg = await lp.evaluate(() => JSON.parse(window.__spokenCfg[window.__spoken.indexOf('Let me look that up.')]))
+    check(!fillerCfg.stream && !fillerCfg.append && !fillerCfg.end, 'live stream: the filler is a plain reading, not part of the reply stream')
+    // the first clause is spoken while the reply is still streaming into the chat (message.complete is 1.25 s later)
+    await lp.waitForFunction(() => (window.__spoken || []).includes('First clause is here.'), null, { timeout: 5000 })
+      .then(() => check(true, 'live stream: the first clause is spoken as soon as it arrives'), () => check(false, 'live stream: the first clause is spoken as soon as it arrives'))
+    await lp.locator('.msg.assistant .caret').first().waitFor({ timeout: 800 }).then(() => check(true, 'live stream: it is spoken before the reply finishes'), () => check(false, 'live stream: it is spoken before the reply finishes'))
+    await lp.waitForFunction(() => (window.__spoken || []).includes('Second clause is here.'), null, { timeout: 5000 })
+      .then(() => check(true, 'live stream: the next clause is queued as it arrives'), () => check(false, 'live stream: the next clause is queued as it arrives'))
+    await lp.waitForFunction(() => (window.__spokenCfg || []).some(c => c && JSON.parse(c).end), null, { timeout: 5000 })
+      .then(() => check(true, 'live stream: the stream is closed when the reply ends'), () => check(false, 'live stream: the stream is closed when the reply ends'))
+    const spoken = await lp.evaluate(() => window.__spoken.slice())
+    const cfgs = await lp.evaluate(() => window.__spokenCfg.map(c => JSON.parse(c)))
+    check(spoken.length === 3 && spoken[1] === 'First clause is here.' && spoken[2] === 'Second clause is here.', `live stream: the shell gets the filler and each clause once, never the empty end call (${JSON.stringify(spoken)})`)
+    check(cfgs.some(c => c.stream) && cfgs.filter(c => c.append).length === 1 && cfgs.some(c => c.end), `live stream: speak uses stream, append and end flags (${JSON.stringify(cfgs.map(c => [c.stream, c.append, c.end]))})`)
+    await bar.getByText('Listening…').waitFor({ timeout: 3000 }).then(() => check(true, 'live stream: Live mode listens again when the streamed reading ends'), () => check(false, 'live stream: Live mode listens again when the streamed reading ends'))
+    await lp.close()
+  }
 }

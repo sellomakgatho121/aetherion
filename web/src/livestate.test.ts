@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'vitest'
 import {
-  approvalKind, fireStep, hearRoute, hiddenKeepsSpeech, isOn, listeningAction, liveState,
-  mayListenOver, muteStep, overAction, overRestartDue, replyAction, restartDue,
+  approvalKind, fillerStep, fireStep, hearRoute, hiddenKeepsSpeech, isOn, listeningAction, liveState,
+  mayListenOver, muteStep, overAction, overRestartDue, replyAction, restartDue, spokenStep,
   type LiveFlags, type LivePhase
 } from './livestate'
 
-const base: LiveFlags = { phase: 'listening', muted: false, over: false, finalWait: false, pausePending: false }
+const base: LiveFlags = { phase: 'listening', muted: false, over: false, finalWait: false, pausePending: false, streaming: false, filler: false }
 const at = (o: Partial<LiveFlags>): LiveFlags => ({ ...base, ...o })
 const phases: LivePhase[] = ['off', 'listening', 'thinking', 'speaking']
 
@@ -17,9 +17,13 @@ describe('liveState', () => {
     [at({ muted: true }), 'listening-muted'],
     [at({ phase: 'thinking' }), 'thinking'],
     [at({ phase: 'thinking', muted: true }), 'thinking'],
+    [at({ phase: 'thinking', filler: true }), 'thinking-filler'],
     [at({ phase: 'speaking' }), 'speaking'],
     [at({ phase: 'speaking', muted: true }), 'speaking'],
-    [at({ phase: 'speaking', over: true }), 'speaking-over']
+    [at({ phase: 'speaking', over: true }), 'speaking-over'],
+    [at({ phase: 'speaking', streaming: true }), 'speaking-stream'],
+    [at({ phase: 'speaking', streaming: true, over: true }), 'speaking-over-stream'],
+    [at({ phase: 'speaking', streaming: true, muted: true }), 'speaking-stream']
   ])('%j → %s', (s, name) => expect(liveState(s)).toBe(name))
 })
 
@@ -121,13 +125,45 @@ describe('fireStep', () => {
 })
 
 describe('replyAction', () => {
-  test('only while thinking', () => {
-    for (const phase of ['off', 'listening', 'speaking'] as const) expect(replyAction(phase, 'hello')).toBe('ignore')
+  test('ignored unless thinking or streaming a reply', () => {
+    for (const phase of ['off', 'listening'] as const) expect(replyAction(at({ phase }), 'hello')).toBe('ignore')
+    expect(replyAction(at({ phase: 'speaking' }), 'hello')).toBe('ignore')
+    expect(replyAction(at({ phase: 'speaking', streaming: true }), '')).toBe('listen')
   })
-  test('text is read, empty or blank text listens again', () => {
-    expect(replyAction('thinking', 'hello')).toBe('speak')
-    expect(replyAction('thinking', '')).toBe('listen')
-    expect(replyAction('thinking', '  \n')).toBe('listen')
+  test('while thinking, text is read whole and empty text listens again', () => {
+    expect(replyAction(at({ phase: 'thinking' }), 'hello')).toBe('speak')
+    expect(replyAction(at({ phase: 'thinking' }), '')).toBe('listen')
+    expect(replyAction(at({ phase: 'thinking' }), '  \n')).toBe('listen')
+  })
+  test('while a reply streams, the final text closes the stream and empty text listens again', () => {
+    const s = at({ phase: 'speaking', streaming: true })
+    expect(replyAction(s, 'hello')).toBe('finish')
+    expect(replyAction(s, '  \n')).toBe('listen')
+  })
+})
+
+describe('fillerStep', () => {
+  test('plays while thinking, no clause started, none played yet and no filler is playing', () => {
+    const s = at({ phase: 'thinking' })
+    expect(fillerStep(s, false, false)).toBe('play')
+    expect(fillerStep(s, true, false)).toBe('none')
+    expect(fillerStep(s, false, true)).toBe('none')
+    expect(fillerStep(at({ phase: 'thinking', filler: true }), false, false)).toBe('none')
+  })
+  test('never in another phase', () => {
+    for (const phase of ['off', 'listening', 'speaking'] as const) expect(fillerStep(at({ phase }), false, false)).toBe('none')
+  })
+})
+
+describe('spokenStep', () => {
+  test('a filler ending goes back to thinking', () => {
+    expect(spokenStep(at({ phase: 'thinking', filler: true }))).toBe('filler-done')
+  })
+  test('a finished reading listens again; an open stream ignores the event', () => {
+    expect(spokenStep(at({ phase: 'speaking' }))).toBe('relisten')
+    expect(spokenStep(at({ phase: 'speaking', streaming: true }))).toBe('none')
+    expect(spokenStep(at({ phase: 'thinking' }))).toBe('none')
+    expect(spokenStep(at({ phase: 'listening' }))).toBe('none')
   })
 })
 
