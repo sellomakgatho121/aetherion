@@ -23,6 +23,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 const nativeShell = () => {
     const calls = (window.__nativeCalls = [])
     let taken = false
+    let ttsTimer = 0
+    let ttsStream = false
     const k = (key, name) => {
       calls.push(name)
       if (key !== 'K') throw new Error('bridge call without the key: ' + name)
@@ -51,12 +53,25 @@ const nativeShell = () => {
       chatSeen: (key, id) => (k(key, 'chatSeen'), (window.__seen ||= []).push(id)),
       setReadAloud: key => k(key, 'setReadAloud'),
       mediaBase: key => (k(key, 'mediaBase'), ''),
-      // Voice: speaking "finishes" after 50 ms (never while window.__ttsHold is set, so a test can catch it mid-way);
-      // the test plays the recogniser through window.__hmVoice.
-      speak: (key, text) => {
+      // Voice: a plain reading "finishes" after 50 ms (never while window.__ttsHold is set, so a test can catch it
+      // mid-way); a Live stream (stream / append / end in cfg) stays open until end, then finishes after 50 ms. Text
+      // pieces go to window.__spoken (empty end calls do not); every call's cfg goes to window.__spokenCfg.
+      speak: (key, text, cfg) => {
         k(key, 'speak')
-        ;(window.__spoken ||= []).push(text)
-        if (!window.__ttsHold) setTimeout(() => window.__hmVoice('tts-done', ''), 50)
+        ;(window.__spokenCfg ||= []).push(cfg)
+        let c = {}
+        try {
+          c = cfg ? JSON.parse(cfg) : {}
+        } catch {}
+        if (text) (window.__spoken ||= []).push(text)
+        if (c.append) return
+        if (ttsTimer) clearTimeout(ttsTimer)
+        ttsTimer = 0
+        if (!c.end) {
+          ttsStream = !!c.stream
+          if (ttsStream) return
+        } else ttsStream = false
+        if (!window.__ttsHold) ttsTimer = setTimeout(() => { ttsTimer = 0; window.__hmVoice('tts-done', '') }, 50)
       },
       stopSpeaking: key => k(key, 'stopSpeaking'),
       startListening: key => k(key, 'startListening'),

@@ -1,20 +1,26 @@
 // Live mode as an explicit state machine. live.ts keeps the timers and the bridge calls; every "may this happen now?"
 // it used to answer with a guard like `phase !== 'listening' || muted` is a function below, defined once.
 //
-// The phase is one of four; the flags `muted`, `over` and `finalWait` and the pending send countdown split them into
-// the states that really occur (`liveState`):
+// The phase is one of four; the flags `muted`, `over`, `finalWait`, `streaming`, `filler` and the pending send countdown
+// split them into the states that really occur (`liveState`):
 //
-//   state            phase      muted  over   finalWait  microphone
-//   off              off        no     no     no         closed
-//   listening        listening  no     no     no         open, the recogniser hears you
-//   finishing        listening  no     no     yes        open; the pause ran out on a preview, waiting 1.5 s for the finished phrase
-//   listening-muted  listening  yes    no     no         closed (stays on until unmuted)
-//   thinking         thinking   any    no     no         closed (a prompt, or an answer to an approval, is on its way)
-//   speaking         speaking   any    no     no         closed (barge-in off or unavailable, or muted); only the Interrupt button
-//   speaking-over    speaking   no     yes    no         open to catch you talking over Hermes (barge-in)
+//   state                 phase      muted  over   finalWait  streaming  filler  microphone
+//   off                   off        no     no     no         no         no      closed
+//   listening             listening  no     no     no         no         no      open, the recogniser hears you
+//   finishing             listening  no     no     yes        no         no      open; the pause ran out on a preview, waiting 1.5 s for the finished phrase
+//   listening-muted       listening  yes    no     no         no         no      closed (stays on until unmuted)
+//   thinking              thinking   any    no     no         no         no      closed (a prompt, or an answer to an approval, is on its way)
+//   thinking-filler       thinking   any    no     no         no         yes     closed; a short filler line is playing while Hermes works
+//   speaking-stream       speaking   any    no     no         yes        no      closed (barge-in off or unavailable, or muted); the reply is still streaming
+//   speaking              speaking   any    no     no         no         no      closed; the last clause is being read
+//   speaking-over         speaking   no     yes    no         no         no      open to catch you talking over Hermes (barge-in)
+//   speaking-over-stream  speaking   no     yes    no         yes        no      open; talking over Hermes while the reply is still streaming
 //
 //   off ──startLive──▶ listening ──pause, then text──▶ thinking ──reply──▶ speaking ──speech ends──▶ listening
 //                          ▲  └─partial, pause ran out─▶ finishing ──final or 1.5 s──┘                 │
+//                          │            thinking: reply deltas start a stream (thinking ──first clause──▶ speaking-stream;
+//                          │                      after 450 ms with no clause, a filler plays: thinking-filler)
+//                          │            speaking-stream ──message.complete + tail read──▶ speaking
 //                          └─────── bargeIn (speaking-over, your words) ─────────────────────────────────┤
 //                          └─────── empty reply, send failed, 10 min wait ───────────────────────────────┘
 //   any state ──stopLive (button, error, 5 min idle, app hidden, another chat opened)──▶ off
@@ -29,7 +35,10 @@
 
 export type LivePhase = 'off' | 'listening' | 'thinking' | 'speaking'
 export type HearKind = 'partial' | 'final' | 'error' | 'quiet' | 'end'
-export type LiveStateName = 'off' | 'listening' | 'finishing' | 'listening-muted' | 'thinking' | 'speaking' | 'speaking-over'
+export type LiveStateName =
+  | 'off' | 'listening' | 'finishing' | 'listening-muted'
+  | 'thinking' | 'thinking-filler'
+  | 'speaking' | 'speaking-over' | 'speaking-stream' | 'speaking-over-stream'
 export type ApprovalKind = 'none' | 'voice' | 'tap-only'
 
 /** What the decisions look at: the phase, the flags, and whether the send countdown (`pauseTimer`) is running. */
@@ -39,12 +48,20 @@ export interface LiveFlags {
   over: boolean
   finalWait: boolean
   pausePending: boolean
+  /** A reply is streaming clause by clause and has not finished yet (phase speaking, more clauses may arrive). */
+  streaming: boolean
+  /** The short filler line is playing while Hermes works (phase thinking). */
+  filler: boolean
 }
 
 /** The named state the flags amount to (see the table above). */
 export function liveState(s: LiveFlags): LiveStateName {
   if (s.phase === 'listening') return s.muted ? 'listening-muted' : s.finalWait ? 'finishing' : 'listening'
-  if (s.phase === 'speaking') return s.over ? 'speaking-over' : 'speaking'
+  if (s.phase === 'thinking') return s.filler ? 'thinking-filler' : 'thinking'
+  if (s.phase === 'speaking') {
+    if (s.streaming) return s.over ? 'speaking-over-stream' : 'speaking-stream'
+    return s.over ? 'speaking-over' : 'speaking'
+  }
   return s.phase
 }
 
@@ -101,10 +118,27 @@ export function fireStep(s: LiveFlags, hasPartial: boolean, hasText: boolean): F
   return !hasText || s.phase !== 'listening' ? 'drop' : 'send'
 }
 
-/** A reply arrived (empty text = failed or nothing to read): only while thinking, and then it is read or listening resumes. */
-export function replyAction(phase: LivePhase, text: string): 'ignore' | 'listen' | 'speak' {
-  if (phase !== 'thinking') return 'ignore'
-  return text.trim() ? 'speak' : 'listen'
+/** A reply finished (empty text = failed or nothing to read). While thinking it is read whole (`speak`) or listening
+ *  resumes; while a reply is still streaming in speaking, `finish` closes the stream with the final tail; an empty
+ *  reply then listens again; any other phase ignores it. */
+export function replyAction(s: LiveFlags, text: string): 'ignore' | 'listen' | 'speak' | 'finish' {
+  if (s.phase === 'thinking') return text.trim() ? 'speak' : 'listen'
+  if (s.phase === 'speaking' && s.streaming) return text.trim() ? 'finish' : 'listen'
+  return 'ignore'
+}
+
+/** The 450 ms filler timer ran out: play one filler line if Hermes is still thinking, no clause has started and none
+ *  was played yet for this turn. */
+export function fillerStep(s: LiveFlags, started: boolean, played: boolean): 'play' | 'none' {
+  return s.phase === 'thinking' && !s.filler && !started && !played ? 'play' : 'none'
+}
+
+/** A reading ended by itself (`onTtsDone`): a filler ending goes back to plain thinking; a finished reply or approval
+ *  question listens again; a streamed reply that is still open ignores the event (it will end the stream itself). */
+export function spokenStep(s: LiveFlags): 'relisten' | 'filler-done' | 'none' {
+  if (s.phase === 'thinking' && s.filler) return 'filler-done'
+  if (s.phase === 'speaking' && !s.streaming) return 'relisten'
+  return 'none'
 }
 
 export type MuteStep = 'none' | 'mute' | 'mute-close-mic' | 'unmute-listen' | 'unmute-listen-over' | 'unmute'

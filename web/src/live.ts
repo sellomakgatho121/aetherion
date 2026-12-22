@@ -6,11 +6,12 @@
 // compared with what Hermes is saying, and only words that aren't Hermes's own echo cut it off.
 import type { ServerRequest } from '@hermes/shared/json-rpc-channel'
 import { answerRequest, errText, sendPrompt } from './gateway'
-import { approvalKind, fireStep, hearRoute, hiddenKeepsSpeech, isOn, listeningAction, muteStep, overAction, overRestartDue, mayListenOver, replyAction, restartDue, type HearKind, type LiveFlags, type LivePhase } from './livestate'
+import { approvalKind, fillerStep, fireStep, hearRoute, hiddenKeepsSpeech, isOn, listeningAction, muteStep, overAction, overRestartDue, mayListenOver, replyAction, restartDue, spokenStep, type HearKind, type LiveFlags, type LivePhase } from './livestate'
+import { createClauseStream, FILLER_DELAY_MS, fillerForTool, toolForFiller, type ClauseStream } from './livespeech'
 import { phoneDataTextOf } from './phone-data-request'
 import { leaveLockView } from './lockview'
 import { getState, toast } from './store'
-import { canListenOver, liveBridge, onTtsDone, setLiveMuted, setLivePhase, speak, speakable, startListening, startListeningOver, stopListening, stopSpeaking, voiceErrorText, voiceInputAvailable } from './voice'
+import { appendStreamSpeech, canListenOver, endStreamSpeech, liveBridge, onTtsDone, setLiveMuted, setLivePhase, speak, speakable, startListening, startListeningOver, startStreamSpeech, stopListening, stopSpeaking, voiceErrorText, voiceInputAvailable } from './voice'
 
 const PAUSE_KEY = 'hm.live.pause'
 /** Seconds of silence after your last words before the message is sent (Settings → Voice). */
@@ -67,6 +68,20 @@ let finalWait = false
 // own voice coming back through the microphone can be told from yours.
 let over = false
 let spoken = new Set<string>()
+// The reply being streamed for the current turn: clauses are spoken as they complete, and a short filler covers the
+// wait when Hermes is still working after FILLER_DELAY_MS.
+interface ReplyTurn {
+  stream: ClauseStream
+  started: boolean // a clause has started being spoken
+  ended: boolean // message.complete handled and the stream closed
+  played: boolean // the filler line was played this turn
+  tool: string | null // the tool worth naming for the filler
+  seq: number
+}
+let turn: ReplyTurn | null = null
+let fillerTimer: ReturnType<typeof setTimeout> | null = null
+let fillerPlaying = false
+let turnSeq = 0
 
 const wordsOf = (t: string): string[] => t.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').split(/\s+/).filter(Boolean)
 const STOP_WORDS = new Set(['stop', 'wait', 'hold', 'enough', 'pause', 'quiet', 'shush', 'hermes'])
@@ -87,7 +102,15 @@ export const liveAvailable = (): boolean => voiceInputAvailable()
 export const liveOn = (): boolean => isOn(phase)
 
 /** The state the decisions in livestate.ts look at (the table there). */
-const flags = (): LiveFlags => ({ phase, muted, over, finalWait, pausePending: pauseTimer !== null })
+const flags = (): LiveFlags => ({
+  phase,
+  muted,
+  over,
+  finalWait,
+  pausePending: pauseTimer !== null,
+  streaming: turn !== null && turn.started && !turn.ended,
+  filler: fillerPlaying
+})
 
 const join = (a: string, b: string) => [a, b].filter(Boolean).join(' ').trim()
 
@@ -95,8 +118,81 @@ function clearTimers() {
   if (pauseTimer) clearTimeout(pauseTimer)
   if (thinkTimer) clearTimeout(thinkTimer)
   if (idleTimer) clearTimeout(idleTimer)
+  clearFillerTimer()
   pauseTimer = thinkTimer = idleTimer = null
   finalWait = false
+}
+
+function clearFillerTimer() {
+  if (fillerTimer) clearTimeout(fillerTimer)
+  fillerTimer = null
+}
+
+/** Forget the reply being streamed (interrupt, barge-in, listen, stop): later deltas of it are ignored. */
+function cancelReplyTurn() {
+  clearFillerTimer()
+  turn = null
+  fillerPlaying = false
+}
+
+function addSpoken(text: string) {
+  for (const w of wordsOf(speakable(text))) spoken.add(w)
+}
+
+/** Start a reply turn for a prompt just sent (or an approval answer): arm the filler timer. */
+function startReplyTurn() {
+  clearFillerTimer()
+  fillerPlaying = false
+  spoken = new Set()
+  const t: ReplyTurn = { stream: createClauseStream(), started: false, ended: false, played: false, tool: null, seq: turnSeq++ }
+  turn = t
+  fillerTimer = setTimeout(() => {
+    fillerTimer = null
+    if (turn !== t) return
+    if (fillerStep(flags(), t.started, t.played) !== 'play') return
+    t.played = true
+    fillerPlaying = true
+    const line = fillerForTool(t.tool, t.seq)
+    addSpoken(line)
+    speak('live', line) // still phase 'thinking': the filler ends by itself and is replaced by the first clause
+  }, FILLER_DELAY_MS)
+}
+
+/** Speak one complete clause: start the streamed reading with the first, append the rest. */
+function speakClause(clause: string) {
+  const t = turn
+  if (!t) return
+  if (!t.started) {
+    if (!startStreamSpeech('live', clause)) return
+    t.started = true
+    clearFillerTimer()
+    if (thinkTimer) clearTimeout(thinkTimer)
+    thinkTimer = null
+    fillerPlaying = false
+    addSpoken(clause)
+    goto('speaking')
+    listenOver()
+  } else {
+    appendStreamSpeech(clause)
+    addSpoken(clause)
+  }
+}
+
+/** gateway.ts streams text deltas of the active turn. */
+function onDelta(text: string) {
+  const t = turn
+  if (!t || t.ended || !text) return
+  if (phase !== 'thinking' && phase !== 'speaking') return
+  for (const clause of t.stream.push(text)) speakClause(clause)
+}
+
+/** gateway.ts reports a tool call: flush the clause before it and remember the tool for the filler. */
+function onTool(name: string) {
+  const t = turn
+  if (!t || t.ended) return
+  if (phase !== 'thinking' && phase !== 'speaking') return
+  t.tool = toolForFiller(t.tool, name)
+  for (const clause of t.stream.boundary()) speakClause(clause)
 }
 
 /** (Re)start the "nobody is talking" countdown; any recognised speech resets it. */
@@ -116,6 +212,7 @@ function goto(p: LivePhase) {
 
 function listen() {
   if (!isOn(phase)) return
+  cancelReplyTurn()
   clearTimers()
   buffer = ''
   partial = ''
@@ -188,6 +285,7 @@ function overheard(kind: HearKind, t: string) {
 /** You talked over Hermes: it stops, and the recogniser that heard you goes on as the normal listening phase. */
 function bargeIn() {
   over = false
+  cancelReplyTurn()
   stopSpeaking() // its late tts-done is ignored: the phase is no longer 'speaking'
   clearTimers()
   buffer = ''
@@ -219,6 +317,7 @@ function fire() {
   stopListening()
   thinkTimer = setTimeout(() => phase === 'thinking' && listen(), THINK_MAX_MS)
   if (approval) return answerByVoice(text)
+  startReplyTurn()
   sendPrompt(text).catch(e => {
     toast(errText(e), 'error')
     listen()
@@ -227,12 +326,30 @@ function fire() {
 
 /** gateway.ts calls this when a reply finishes (empty text = failed or nothing to read). */
 function onReply(text: string) {
-  const action = replyAction(phase, text)
+  const t = turn
+  const action = replyAction(flags(), text)
   if (action === 'ignore') return
   if (thinkTimer) clearTimeout(thinkTimer)
   thinkTimer = null
-  if (action === 'listen') return listen()
-  speakLive(text)
+  if (action === 'listen') {
+    if (t?.started) stopSpeaking() // an empty/failed reply after clauses started: cut the reading, then listen
+    cancelReplyTurn()
+    return listen()
+  }
+  if (!t) {
+    if (action === 'speak') speakLive(text)
+    return
+  }
+  // Speak only what the stream has not said yet; the final text may add a tail or replace a streamed prefix.
+  for (const clause of t.stream.finish(text)) speakClause(clause)
+  if (!t.started) {
+    cancelReplyTurn() // nothing speakable in the finished reply
+    return listen()
+  }
+  t.ended = true
+  clearFillerTimer()
+  fillerPlaying = false
+  endStreamSpeech()
 }
 
 // ── approvals by voice ──
@@ -276,6 +393,7 @@ export function voiceMayAnswer(req: ServerRequest): boolean {
 
 function onApproval(req: ServerRequest) {
   if (phase === 'off') return
+  cancelReplyTurn() // the question replaces any reply being streamed
   if (!voiceMayAnswer(req)) {
     // Said once, then anything heard is NOT an answer (it is kept apart from the prompts below): the sheet stays.
     approval = { req, tries: 0, tapOnly: true }
@@ -292,6 +410,7 @@ function askAloud(text: string) {
   stopListening()
   if (pauseTimer) clearTimeout(pauseTimer)
   pauseTimer = null
+  cancelReplyTurn()
   speakLive(text)
 }
 
@@ -314,6 +433,7 @@ function answerByVoice(said: string) {
     approval = null
     if (!answerRequest(a.req, { choice })) return listen() // over the lock screen: it asked for an unlock
     toast(choice === 'deny' ? 'Denied' : choice === 'session' ? 'Allowed for this chat' : 'Allowed once')
+    startReplyTurn() // the turn goes on from the answer: stream what it says next
     return
   }
   if (++a.tries < 2) return askAloud('Sorry. Say allow, or deny.')
@@ -323,10 +443,13 @@ function answerByVoice(said: string) {
 
 export function startLive(): void {
   if (isOn(phase)) return
+  turnSeq = 0
   muted = false
   setLiveMuted(false)
   liveBridge.active = true
   liveBridge.onReply = onReply
+  liveBridge.onDelta = onDelta
+  liveBridge.onTool = onTool
   liveBridge.onApproval = onApproval
   liveBridge.stop = stopLive
   unTts = onTtsDone(onSpoken)
@@ -338,13 +461,19 @@ export function startLive(): void {
  * barge-in is on). An approval question being read stays open: the answer is heard next. */
 export function interruptLive(): void {
   if (phase !== 'speaking') return
+  cancelReplyTurn()
   stopSpeaking() // its late tts-done is ignored: the phase is no longer 'speaking'
   relisten()
 }
 
-/** The reading ended by itself: listen. */
+/** The reading ended by itself: a filler goes back to thinking, a finished reply listens again. */
 function onSpoken() {
-  if (phase === 'speaking') relisten()
+  const step = spokenStep(flags())
+  if (step === 'filler-done') {
+    fillerPlaying = false
+    return
+  }
+  if (step === 'relisten') relisten()
 }
 
 /** Listen afresh. A recogniser left on during the reading (barge-in) is restarted, so the last bit of Hermes's own
@@ -376,6 +505,8 @@ export function setLiveMute(on: boolean): void {
  * service, so it carries on with the app off screen). */
 export function stopLive(opts?: { keepSpeech?: boolean }): void {
   if (!isOn(phase)) return
+  if (opts?.keepSpeech && turn && turn.started && !turn.ended) endStreamSpeech() // close the stream so the queued audio ends cleanly
+  cancelReplyTurn()
   muted = false
   setLiveMuted(false)
   liveBridge.active = false

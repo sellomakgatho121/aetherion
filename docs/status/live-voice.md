@@ -1,14 +1,20 @@
 # Live voice: natural, low-latency Live mode
 
-**State** (2026-12-20): design only; nothing built. Live mode today is a half-duplex loop: it waits out a fixed
-pause, sends the whole utterance, closes the microphone while Hermes works, and reads the reply only after the turn
-ends (spec 3.11, 4.6). Next to Gemini Live or GPT Realtime it feels like a walkie-talkie, and the gap is mostly
-turn-taking and timing, not a missing model.
+**State** (2026-12-22): Phase 1 slice built: Live mode now speaks each reply clause as
+it streams in, says a 450 ms filler while Hermes works, and `Voice.java` supports the stream/append/end speech mode.
+Still to do in Phase 1: neural voice engine, pre-rendered phrase bank, voice-mode prompt section, latency marks/HUD.
+Next after that is Phase 2 (semantic endpointing, backchannels, interruption classification, microphone open while
+Hermes works), then Phase 3 (a GPU relay or a native full-duplex model), which waits for an owner decision. Details
+under [Plan](#plan).
 
-**Next:** Phase 1 (speak the stream: append-mode `speak`, a clause queue, a filler bank, cached fixed phrases, a
-voice-mode prompt section, a neural voice engine) and Phase 2 (semantic endpointing, backchannels, interruption
-classification, microphone open while Hermes works), in that order. Phase 3 (a GPU relay or a native full-duplex
-model) waits for an owner decision. Details under [Plan](#plan).
+**Built in this slice (2026-12-22):** `web/src/livespeech.ts` (`createClauseStream`, `FILLER_DELAY_MS`,
+`fillerForTool`, `toolForFiller`); `gateway.ts` hooks `liveBridge.onDelta` and `liveBridge.onTool`; `voice.ts`
+`startStreamSpeech` / `appendStreamSpeech` / `endStreamSpeech` with `stream` / `append` / `end` flags on the existing
+`speak` bridge call and a browser `speechSynthesis` stream fallback; `live.ts` streaming reply turn, filler timer and
+cancellation; `Voice.java` append mode (`streamOpen`, `lastDone`, `appendText`, `closeStream`); unit tests,
+`tools/web-e2e/checks/13-player-and-voice.cjs` checks against a `live stream` mock scenario, and spec 3.11 / 4.6 /
+2.6. **Verified:** web typecheck, unit tests, browser checks 13 and 12; `Voice.java` compiled with `javac` against
+cached jars only, not run on a phone (no phone available; local Android lint SDK and plugin Python deps are missing).
 
 **Needs a real phone:** every latency number here is a target or comes from someone else's benchmark. Measure
 first-audio, endpointing and the Piper / Kokoro real-time factor on a phone (Phase 1 latency marks) before choosing

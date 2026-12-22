@@ -50,6 +50,8 @@ final class Voice {
     private int base = 0; // characters of the page text before `full` (a reading restarted from the middle by the page)
     private boolean speaking = false; // between speak() and the end / stop
     private boolean paused = false;
+    private boolean streamOpen = false; // a streamed Live reply is still receiving clauses: no tts-done until end
+    private boolean lastDone = false; // the last queued chunk of the current run has been heard
     private String run = ""; // utterance id prefix of the current speakFrom(): callbacks of older runs are ignored
     // notification for this reading: chat title, chat to open, whether to show it at all (not for the voice test)
     private String title = "", session = null;
@@ -81,10 +83,18 @@ final class Voice {
     }
 
     // ── read aloud ──────────────────────────────────────────
+    private static JSONObject cfgJson(String cfg) {
+        try {
+            return new JSONObject(cfg == null || cfg.isEmpty() ? "{}" : cfg);
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
     /** Applies the page's voice settings: {"engine":pkg|"","voice":name|"","rate":1.0,"pitch":1.0}. */
     private void applyConfig(String cfg) {
         try {
-            JSONObject o = new JSONObject(cfg == null || cfg.isEmpty() ? "{}" : cfg);
+            JSONObject o = cfgJson(cfg);
             String eng = o.optString("engine", "");
             cfgEngine = eng.isEmpty() ? null : eng;
             cfgVoice = o.optString("voice", "");
@@ -153,7 +163,14 @@ final class Voice {
         }
         me.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) { main.post(() -> onChunkStart(id)); }
-            @Override public void onDone(String id) { main.post(() -> { if (id.endsWith("-last") && ofRun(id) >= 0) finished(); }); }
+            @Override public void onDone(String id) { main.post(() -> {
+                int i = ofRun(id);
+                if (i < 0) return;
+                if (i == chunks.size() - 1) {
+                    lastDone = true;
+                    if (!streamOpen) finished();
+                }
+            }); }
             @Override public void onError(String id) { main.post(() -> { if (ofRun(id) >= 0) finished(); }); }
         });
         Runnable r = afterReady;
@@ -194,6 +211,21 @@ final class Voice {
     }
 
     void speak(String text, String cfg) {
+        JSONObject o = cfgJson(cfg);
+        boolean stream = o.optBoolean("stream", false);
+        boolean append = o.optBoolean("append", false);
+        boolean end = o.optBoolean("end", false);
+        if (append) {
+            if (!speaking || !streamOpen) return;
+            if (text != null && !text.trim().isEmpty()) appendText(text);
+            if (end) closeStream();
+            return;
+        }
+        if (end) {
+            if (streamOpen) closeStream();
+            else if (!speaking) js("tts-done", ""); // TTS failed the open stream before its end arrived: the page can listen again
+            return;
+        }
         if (text == null || text.trim().isEmpty()) return;
         if (text.length() > 40000) text = text.substring(0, 40000);
         // one reader at a time: the page and the background service each have an instance
@@ -203,6 +235,8 @@ final class Voice {
         full = text;
         cps = 0;
         segIdx = -1;
+        streamOpen = stream;
+        lastDone = false;
         split(text, 0);
         speaking = true;
         paused = false;
@@ -213,6 +247,39 @@ final class Voice {
             configureTts();
             if (speaking && !paused) speakFrom(cur);
         });
+    }
+
+    /** Appends a clause to the open streamed reading: same run, continuing offsets, queued after what is playing. */
+    private void appendText(String text) {
+        String add = text.length() > 40000 ? text.substring(0, 40000) : text.trim();
+        if (add.isEmpty()) return;
+        int start = full.isEmpty() ? 0 : full.length() + 1;
+        full = full.isEmpty() ? add : full + " " + add;
+        int from = start;
+        int first = chunks.size();
+        for (String part : splitParts(add)) {
+            if (part.isEmpty()) continue;
+            int at = full.indexOf(part, from);
+            if (at >= 0) from = at + part.length();
+            chunkText.add(part);
+            chunks.add(new int[]{at, part.length()});
+        }
+        if (chunks.size() == first) return;
+        lastDone = false;
+        if (paused) return; // play() re-speaks from cur, which includes what was appended
+        if (tts != null && ttsReady) {
+            for (int i = first; i < chunks.size(); i++) {
+                String id = run + "-" + i + (i == chunks.size() - 1 ? "-last" : "");
+                tts.speak(chunkText.get(i), TextToSpeech.QUEUE_ADD, null, id);
+            }
+        }
+    }
+
+    /** No more clauses will be appended: finish now if the last chunk was already heard, else when onDone arrives. */
+    private void closeStream() {
+        streamOpen = false;
+        if (!speaking) return;
+        if (chunks.isEmpty() || lastDone) finished();
     }
 
     /** Index of the chunk an utterance id of the CURRENT run stands for ("<run>-<i>" or "<run>-<i>-last"), else -1. */
@@ -251,6 +318,8 @@ final class Voice {
         if (!speaking) return;
         speaking = false;
         paused = false;
+        streamOpen = false;
+        lastDone = false;
         run = "";
         js("tts-done", "");
         if (active == this) TtsMedia.hide();
@@ -333,6 +402,7 @@ final class Voice {
         if (chunks.isEmpty()) return;
         cur = 0;
         segIdx = -1;
+        lastDone = false;
         if (paused) js("tts-paused", Integer.toString(to));
         else {
             js("tts-pace", Double.toString(Math.round(pace() * 100) / 100.0));
@@ -407,11 +477,9 @@ final class Voice {
         });
     }
 
-    /** Splits the text from character `from0` on into ≤CHUNK utterances; each knows where it sits in the text (for tts-seg / tts-paused). */
-    private void split(String text, int from0) {
-        chunkText.clear();
-        chunks.clear();
-        String rest = text.substring(Math.max(0, Math.min(text.length(), from0))).trim();
+    /** Cuts a piece of text into ≤CHUNK utterances at ". ", a newline or a space. */
+    private static ArrayList<String> splitParts(String text) {
+        String rest = text.trim();
         ArrayList<String> parts = new ArrayList<>();
         while (rest.length() > CHUNK) {
             int cut = Math.max(rest.lastIndexOf(". ", CHUNK), Math.max(rest.lastIndexOf("\n", CHUNK), rest.lastIndexOf(" ", CHUNK)));
@@ -420,8 +488,16 @@ final class Voice {
             rest = rest.substring(cut + 1).trim();
         }
         if (!rest.isEmpty()) parts.add(rest);
-        int from = from0;
-        for (String part : parts) {
+        return parts;
+    }
+
+    /** Splits the text from character `from0` on into ≤CHUNK utterances; each knows where it sits in the text (for tts-seg / tts-paused). */
+    private void split(String text, int from0) {
+        chunkText.clear();
+        chunks.clear();
+        int start = Math.max(0, Math.min(text.length(), from0));
+        int from = start;
+        for (String part : splitParts(text.substring(start))) {
             if (part.isEmpty()) continue;
             int at = text.indexOf(part, from);
             if (at >= 0) from = at + part.length();
@@ -436,6 +512,7 @@ final class Voice {
             finished();
             return;
         }
+        lastDone = false;
         run = "hm" + System.nanoTime();
         for (int i = k; i < chunks.size(); i++) {
             String id = run + "-" + i + (i == chunks.size() - 1 ? "-last" : "");
@@ -452,6 +529,8 @@ final class Voice {
         pendingSpeech = null;
         speaking = false;
         paused = false;
+        streamOpen = false;
+        lastDone = false;
         run = "";
         if (tts != null) tts.stop();
         js("tts-done", byUser ? "stop" : "");

@@ -1083,6 +1083,18 @@ wss.on('connection', ws => {
           later((t += 40), () => event('message.complete', sid, { text: 'All four done.' }))
           return
         }
+        if (/^live stream$/.test(params.text)) {
+          // Live mode (3.11): a tool call starts a filler, then two clauses stream in well before message.complete.
+          later(50, live(() => event('message.start', sid, {})))
+          later(100, live(() => event('tool.generating', sid, { name: 'web_search' })))
+          later(150, live(() => event('tool.start', sid, { tool_id: 'call_live', name: 'web_search', context: 'latest news', args: { query: 'latest news' } })))
+          later(200, live(() => event('tool.complete', sid, { tool_id: 'call_live', name: 'web_search', args: { query: 'latest news' }, duration_s: 0.1, result: { ok: true } })))
+          later(900, live(() => event('message.start', sid, {})))
+          later(950, live(() => event('message.delta', sid, { text: 'First clause is here. ' })))
+          later(1250, live(() => event('message.delta', sid, { text: 'Second clause is here. ' })))
+          later(2200, live(() => event('message.complete', sid, { text: 'First clause is here. Second clause is here.', usage: usageN(1) })))
+          return
+        }
         if (/^edit files$/.test(params.text)) {
           // Two file edits (a write and a patch) with their inline diffs, then the answer: the turn ends with a changes card.
           const edits = [
