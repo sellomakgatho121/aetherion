@@ -193,6 +193,35 @@ jobs:
       - run: python3 tools/test_google_workspace.py
       - run: node --test relay/report/worker.test.js
 
+  # The Blood tools in tools/blood/ (changelog port): the release archive is pinned by version and SHA-256 from its
+  # SHA256SUMS.txt; the runner's Clang builds the native test and changelog binaries (tools/test_changelog_parity.py
+  # builds changelog too).
+  blood:
+    name: Blood tools (changelog)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood --version
+      - run: blood check
+        working-directory: tools/blood
+      - run: blood lint
+        working-directory: tools/blood
+      - run: blood build changelog -o build/changelog
+        working-directory: tools/blood
+      - run: blood test
+        working-directory: tools/blood
+      - run: python3 tools/test_changelog_parity.py
+
   # Required by the main ruleset; a job skipped by its `if` counts as passed there.
   hermes-patches:
     name: Hermes patches apply to the pinned Hermes

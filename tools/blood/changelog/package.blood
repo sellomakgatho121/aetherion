@@ -1,0 +1,5 @@
+Package {
+    name: "changelog"
+    version: "0.1.0"
+    entry: "changelog.main"
+}

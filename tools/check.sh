@@ -4,10 +4,11 @@
 #   tools/check.sh --all      every group
 #   tools/check.sh web plugin only these groups
 # Groups: spec (always: check_spec.py, changelog.py check, check-attribution.sh, review_checklist.py --check), web (typecheck, unit tests, browser e2e), plugin,
-# patches (Hermes patches and phone scripts) and android. The plugin, patches and android commands are read from the
-# matching jobs in .github/workflows/ci.yml, so a test added there runs here too. Something the machine lacks (JDK,
-# Android SDK, network for the pinned Hermes) is reported as SKIP, not FAIL; CI still runs it. The Hermes contract
-# check (tools/hermes-contract/run.sh) is CI-only. Before the summary it prints, as notes that fail nothing, the
+# patches (Hermes patches and phone scripts), android and blood (the Blood tools in tools/blood/: check, lint, native
+# tests and test_changelog_parity.py). The plugin, patches and android commands are read from the matching jobs in
+# .github/workflows/ci.yml, so a test added there runs here too. Something the machine lacks (JDK, Android SDK, network
+# for the pinned Hermes, blood, Clang for native Blood builds) is reported as SKIP, not FAIL; CI still runs it. The
+# Hermes contract check (tools/hermes-contract/run.sh) is CI-only. Before the summary it prints, as notes that fail nothing, the
 # review checklist items the change sets off (tools/review_checklist.py) and the commits that don't say how they
 # were verified (tools/check-verified.sh).
 set -uo pipefail
@@ -54,7 +55,7 @@ e2e_shards() {
 
 groups=()
 case "${1:-}" in
-  --all) groups=(web plugin patches android) ;;
+  --all) groups=(web plugin patches android blood) ;;
   "")
     base=$(git merge-base HEAD origin/main 2>/dev/null || echo origin/main)
     changed=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
@@ -65,6 +66,7 @@ case "${1:-}" in
     want '^(hermes-plugin/|relay/|android/src/com/omarqaterge/hermesmobile/(Local(Auth|Client|Dashboard|Key|Server)|EventsListener)\.java$|tools/test_[a-z_]+\.py$|tools/[a-z_]+\.py$|tools/local-auth-vectors\.json$|phone/hm-local$)' && groups+=(plugin)
     printf '%s\n' "$ci" | grep -qx 'patches=true' && groups+=(patches)
     want '^(android/|tools/(java-check|api-check|test_setup_lines|test_pending_ask|test_install_phase|test_bridge_key|test_diag_log|test_update_url|test_update_version|test_version_code|version-code|test_autostart|test_devtools_guard|test_notification_unlock|test_keystore_pass|test_local_auth|test_local_server|test_local_key|test_events_listener|test_local_dashboard)\.sh$|tools/local-auth-vectors\.json$)' && groups+=(android)
+    want '^(tools/blood/|tools/changelog\.py$|tools/test_changelog_parity\.py$)' && groups+=(blood)
     ;;
   *) groups=("$@") ;;
 esac
@@ -103,7 +105,21 @@ for g in ${groups[@]+"${groups[@]}"}; do
         fi
       done < <(ci_runs android)
       ;;
-    *) echo "unknown group: $g (web, plugin, patches, android)"; failed=$((failed + 1)) ;;
+    blood)
+      if ! command -v blood >/dev/null; then skip "blood (no blood on PATH; CI runs it)"; continue; fi
+      run "blood check" bash -c 'cd tools/blood && blood check'
+      run "blood lint" bash -c 'cd tools/blood && blood lint'
+      if ! command -v clang >/dev/null; then
+        skip "blood build changelog (no Clang for native Blood builds; CI runs it)"
+        skip "blood test (no Clang for native Blood builds; CI runs it)"
+        skip "test_changelog_parity.py (no Clang for native Blood builds; CI runs it)"
+      else
+        run "blood build changelog" bash -c 'cd tools/blood && blood build changelog -o build/changelog'
+        run "blood test" bash -c 'cd tools/blood && blood test'
+        run "test_changelog_parity.py" python3 tools/test_changelog_parity.py
+      fi
+      ;;
+    *) echo "unknown group: $g (web, plugin, patches, android, blood)"; failed=$((failed + 1)) ;;
   esac
 done
 

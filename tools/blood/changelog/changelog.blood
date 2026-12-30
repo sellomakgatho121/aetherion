@@ -1,0 +1,602 @@
+namespace changelog
+
+// CHANGELOG fragments: each branch adds its user-facing entries as its own file in changes/
+// instead of editing the top of CHANGELOG.md, so parallel branches never conflict there.
+// A fragment is changes/YYYY-MM-DD-short-name.md holding CHANGELOG bullets ("- **Headline.** Text…"),
+// optionally after front matter giving its rank: big, normal (the default) or small.
+//
+// Port of tools/changelog.py: same commands, output and exit codes, so either can run it while
+// the Python original is still wired into CI. Root defaults to the current directory (--root DIR).
+
+const SMALL_HEADING: str = "### Smaller changes and fixes"
+const HEADLINE_MAX: u64 = 80
+
+@derive(Copy, Eq)
+pub enum Rank {
+    Big
+    Normal
+    Small
+}
+
+pub struct Parsed {
+    rank: Rank
+    text: str
+    bad: Vec<str>
+}
+
+pub struct CliError {
+    message: str
+}
+
+pub struct FragmentRef {
+    name: str
+    path: str
+}
+
+pub struct SplitChangelog {
+    head: str
+    unreleased: str
+    rest: str
+}
+
+fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+fn is_stem_start(c: u8) -> bool {
+    is_digit(c) || (c >= 'a' && c <= 'z')
+}
+
+fn is_stem_char(c: u8) -> bool {
+    is_stem_start(c) || c == '-'
+}
+
+/// YYYY-MM-DD-short-name.md: lower case letters, digits and dashes after the date.
+pub fn valid_fragment_name(name: str) -> bool {
+    let b: [u8] = name
+    let n: u64 = b.len()
+    if n < 15 { return false }
+    let i: u64 = 0
+    while i < 4 {
+        if !is_digit(b[i]) { return false }
+        i += 1
+    }
+    if b[4] != '-' || b[7] != '-' || b[10] != '-' { return false }
+    if !is_digit(b[5]) || !is_digit(b[6]) || !is_digit(b[8]) || !is_digit(b[9]) { return false }
+    let stem_end: u64 = n - 3
+    if b[stem_end] != '.' || b[stem_end + 1] != 'm' || b[stem_end + 2] != 'd' { return false }
+    if !is_stem_start(b[11]) { return false }
+    i = 12
+    while i < stem_end {
+        if !is_stem_char(b[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+/// vX.Y.Z: a leading v and three dot-separated runs of digits.
+pub fn valid_version(version: str) -> bool {
+    let b: [u8] = version
+    let n: u64 = b.len()
+    if n < 5 || b[0] != 'v' { return false }
+    let i: u64 = 1
+    let part: u64 = 0
+    while part < 3 {
+        let start: u64 = i
+        while i < n && is_digit(b[i]) { i += 1 }
+        if i == start { return false }
+        if part < 2 {
+            if i >= n || b[i] != '.' { return false }
+            i += 1
+        }
+        part += 1
+    }
+    i == n
+}
+
+/// Characters (not bytes), as Python counts them.
+fn char_len(s: str) -> u64 {
+    let b: [u8] = s
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] & 192 != 128 { n += 1 }
+        i += 1
+    }
+    n
+}
+
+/// '#<digit>' anywhere in the headline: no pull request numbers there.
+fn has_pr_number(s: str) -> bool {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        if b[i] == '#' && is_digit(b[i + 1]) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Python repr for the short strings quoted in messages: single quotes unless that needs escaping.
+fn py_repr(s: str) -> str {
+    let has_single: bool = s.contains("'")
+    let has_double: bool = s.contains("\"")
+    let q: u8 = if has_single && !has_double { '"' } else { '\'' }
+    let out: str = ""
+    if q == '"' { out.push("\"") } else { out.push("'") }
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let seg: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = b[i]
+        if c == '\\' || c == q || c == '\n' || c == '\r' || c == '\t' {
+            if i > seg { out.push(s[seg..i].clone()) }
+            if c == '\\' {
+                out.push("\\\\")
+            } else if c == q {
+                out.push("\\")
+                if q == '"' { out.push("\"") } else { out.push("'") }
+            } else if c == '\n' {
+                out.push("\\n")
+            } else if c == '\r' {
+                out.push("\\r")
+            } else {
+                out.push("\\t")
+            }
+            i += 1
+            seg = i
+        } else {
+            i += 1
+        }
+    }
+    if seg < n { out.push(s[seg..n].clone()) }
+    if q == '"' { out.push("\"") } else { out.push("'") }
+    out
+}
+
+/// The headline of a "- **Headline.** …" bullet (without the bold markers), when it has one.
+pub fn headline_of(line: str) -> Option<str> {
+    if !line.starts_with("- **") { return .None }
+    let b: [u8] = line
+    let n: u64 = b.len()
+    let i: u64 = 4
+    while i < n && b[i] != '*' { i += 1 }
+    if i == 4 || i + 1 >= n { return .None }
+    if b[i] != '*' || b[i + 1] != '*' { return .None }
+    .Some(line[4..i].clone())
+}
+
+/// (rank, the bullets without front matter, problems with the front matter).
+pub fn parse_text(raw: str) -> Parsed {
+    let text: str = raw.trim()
+    if text.starts_with("---\n") {
+        let end_opt: Option<u64> = std.text.find_sub_in(text, 3, text.len(), "\n---")
+        if end_opt is .None {
+            let bad: Vec<str> = Vec.new()
+            bad.push("front matter has no closing '---' line")
+            return Parsed { rank: .Normal, text: text, bad: bad }
+        }
+        let end: u64 = end_opt ?? 0
+        let rank: Rank = .Normal
+        let bad: Vec<str> = Vec.new()
+        let fm: str = if end > 4 { text[4..end].clone() } else { "" }
+        for line in fm.lines() {
+            let colon: Option<u64> = std.text.find_sub_in(line, 0, line.len(), ":")
+            let key: str = ""
+            let value: str = ""
+            if colon is .Some(c) {
+                key = line[0..c].clone()
+                value = line[c + 1..line.len()].clone()
+            } else {
+                key = line.clone()
+            }
+            if key.trim() != "rank" {
+                let shown: str = py_repr(line)
+                bad.push("unknown front matter line $shown (only 'rank: big|normal|small')")
+            } else {
+                let v: str = value.trim()
+                if v == "big" {
+                    rank = .Big
+                } else if v == "normal" {
+                    rank = .Normal
+                } else if v == "small" {
+                    rank = .Small
+                } else {
+                    let shown: str = py_repr(v)
+                    bad.push("rank must be big, normal or small, not $shown")
+                }
+            }
+        }
+        let rest: str = text[end + 4..text.len()].clone()
+        return Parsed { rank: rank, text: rest.trim(), bad: bad }
+    }
+    Parsed { rank: .Normal, text: text, bad: Vec.new() }
+}
+
+fn find_newline(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len() {
+        if b[i] == '\n' { return i }
+        i += 1
+    }
+    b.len()
+}
+
+/// ^## Unreleased[ \t]*\n (multi-line): (match start, match end after the newline).
+fn find_unreleased(s: str) -> Option<(u64, u64)> {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let pos: u64 = 0
+    while pos < n {
+        if std.text.matches_at(s, pos, "## Unreleased") {
+            let i: u64 = pos + 13
+            while i < n && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+            if i < n && b[i] == '\n' { return .Some((pos, i + 1)) }
+        }
+        let nl: u64 = find_newline(b, pos)
+        if nl >= n { break }
+        pos = nl + 1
+    }
+    .None
+}
+
+/// ^##  (multi-line) at or after `from`.
+fn find_section(s: str, from: u64) -> Option<u64> {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let pos: u64 = from
+    while pos + 3 <= n {
+        if b[pos] == '#' && b[pos + 1] == '#' && b[pos + 2] == ' ' { return .Some(pos) }
+        let nl: u64 = find_newline(b, pos)
+        if nl >= n { break }
+        pos = nl + 1
+    }
+    .None
+}
+
+/// (everything up to and including the "## Unreleased" line, the Unreleased body, the rest from the next "## ").
+pub fn split_changelog(text: str) -> SplitChangelog fails { CliError } {
+    let found: Option<(u64, u64)> = find_unreleased(text)
+    if found is .None {
+        fail CliError { message: "CHANGELOG.md has no '## Unreleased' section" }
+    }
+    let m: (u64, u64) = found ?? (0, 0)
+    let me: u64 = m.1
+    let end: u64 = match find_section(text, me) {
+        .Some(p) => p,
+        .None => text.len(),
+    }
+    SplitChangelog {
+        head: text[0..me].clone()
+        unreleased: text[me..end].trim()
+        rest: text[end..text.len()].clone()
+    }
+}
+
+/// Reads a file and normalizes CRLF/CR newlines to LF, as Python's text mode does.
+fn read_lf(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let raw: str = std.sys.Fs.read_text(path)?
+    if !raw.contains("\r") { return raw }
+    let b: [u8] = raw
+    let out: str = ""
+    let seg: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\r' {
+            if i > seg { out.push(raw[seg..i].clone()) }
+            let next: u64 = i + 1
+            if next < b.len() && b[next] == '\n' { next += 1 }
+            out.push("\n")
+            i = next
+            seg = i
+        } else {
+            i += 1
+        }
+    }
+    if seg < b.len() { out.push(raw[seg..b.len()].clone()) }
+    out
+}
+
+/// Fragment files in root/changes, newest first (the date leads the name), README.md excluded.
+pub fn fragments(root: str) -> Vec<FragmentRef> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<FragmentRef> = Vec.new()
+    let dir: str = std.path.join(root, "changes")
+    let is_dir: bool = try {
+        std.sys.Fs.stat(dir)?.kind is .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !is_dir { return out }
+    let entries = std.sys.Fs.list(dir)?
+    for e in entries {
+        if e.kind is .File && e.name != "README.md" {
+            out.push(FragmentRef { name: e.name.clone(), path: std.path.join(dir, e.name) })
+        }
+    }
+    out.sort_by { a, b => std.text.cmp(b.name, a.name) }
+    out
+}
+
+/// Every problem with one fragment (name + text), as "name: problem".
+pub fn fragment_problems(name: str, raw: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let parsed: Parsed = parse_text(raw)
+    for b in parsed.bad {
+        out.push("$name: $b")
+    }
+    if !parsed.bad.is_empty() { return out }
+    if !valid_fragment_name(name) {
+        out.push("$name: name it YYYY-MM-DD-short-name.md (lower case, dashes)")
+    }
+    let text: str = parsed.text.clone()
+    if text.is_empty() {
+        out.push("$name: empty")
+    } else if !text.starts_with("- ") {
+        out.push("$name: must start with a CHANGELOG bullet (\"- **Title.** …\")")
+    } else {
+        let has_heading: bool = false
+        for line in text.lines() {
+            if line.starts_with("#") { has_heading = true }
+        }
+        if has_heading {
+            out.push("$name: no headings; the release adds the version heading")
+        }
+    }
+    for line in text.lines() {
+        if !line.starts_with("- ") { continue }
+        match headline_of(line) {
+            .None => out.push("$name: each bullet starts with a bold headline (\"- **Headline.** …\")")
+            .Some(h) => {
+                if char_len(h) > HEADLINE_MAX {
+                    out.push("$name: headline over 80 characters; the details go after it")
+                } else if has_pr_number(h) {
+                    out.push("$name: no pull request numbers in the headline")
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn problems(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = Vec.new()
+    let frags: Vec<FragmentRef> = fragments(root)?
+    for f in frags {
+        let raw: str = read_lf(f.path)?
+        let probs: Vec<str> = fragment_problems(f.name, raw)
+        for b in move probs {
+            out.push(b)
+        }
+    }
+    out
+}
+
+/// Big, then normal fragments, then CHANGELOG.md's "## Unreleased", then small ones under SMALL_HEADING.
+pub fn notes(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, CliError } {
+    let text: str = read_lf(std.path.join(root, "CHANGELOG.md"))?
+    let parts: SplitChangelog = split_changelog(text)?
+    let frags: Vec<FragmentRef> = fragments(root)?
+    let big: Vec<str> = Vec.new()
+    let normal: Vec<str> = Vec.new()
+    let small: Vec<str> = Vec.new()
+    for f in frags {
+        let raw: str = read_lf(f.path)?
+        let parsed: Parsed = parse_text(raw)
+        if !parsed.text.is_empty() {
+            match parsed.rank {
+                .Big => big.push(parsed.text.clone())
+                .Normal => normal.push(parsed.text.clone())
+                .Small => small.push(parsed.text.clone())
+            }
+        }
+    }
+    let main_parts: Vec<str> = Vec.new()
+    for t in move big { main_parts.push(t) }
+    for t in move normal { main_parts.push(t) }
+    if !parts.unreleased.is_empty() { main_parts.push(parts.unreleased.clone()) }
+    let main: str = std.text.join(main_parts, "\n")
+    let small_text: str = std.text.join(small, "\n")
+    if !small_text.is_empty() {
+        if !main.is_empty() {
+            return "$main\n\n$SMALL_HEADING\n\n$small_text"
+        }
+        return "$SMALL_HEADING\n\n$small_text"
+    }
+    main
+}
+
+/// ^## <version>( .*)?\n (multi-line): (match start, match end after the newline).
+fn find_version_section(text: str, version: str) -> Option<(u64, u64)> {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let prefix: str = "## $version"
+    let plen: u64 = prefix.len()
+    let pos: u64 = 0
+    while pos + plen <= n {
+        if std.text.matches_at(text, pos, prefix) {
+            let after: u64 = pos + plen
+            if after < n && b[after] == '\n' {
+                return .Some((pos, after + 1))
+            }
+            if after < n && b[after] == ' ' {
+                let nl: u64 = find_newline(b, after)
+                if nl < n { return .Some((pos, nl + 1)) }
+            }
+        }
+        let nl: u64 = find_newline(b, pos)
+        if nl >= n { break }
+        pos = nl + 1
+    }
+    .None
+}
+
+fn is_space_byte(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12
+}
+
+/// Replaces each newline + spaces/tabs followed by a non-space with one space.
+fn join_wrapped(body: str) -> str {
+    let b: [u8] = body
+    let n: u64 = b.len()
+    let out: str = ""
+    let seg: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if b[i] == '\n' {
+            let j: u64 = i + 1
+            while j < n && (b[j] == ' ' || b[j] == '\t') { j += 1 }
+            if j > i + 1 && j < n && !is_space_byte(b[j]) {
+                if i > seg { out.push(body[seg..i].clone()) }
+                out.push(" ")
+                i = j
+                seg = j
+                continue
+            }
+        }
+        i += 1
+    }
+    if seg < n { out.push(body[seg..n].clone()) }
+    out
+}
+
+/// The "## vX.Y.Z" section of CHANGELOG.md without its heading, each wrapped bullet joined onto one line.
+/// Empty when there is no such section.
+pub fn page(root: str, version: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text: str = read_lf(std.path.join(root, "CHANGELOG.md"))?
+    let found: Option<(u64, u64)> = find_version_section(text, version)
+    if found is .None { return "" }
+    let m: (u64, u64) = found ?? (0, 0)
+    let me: u64 = m.1
+    let end: u64 = match find_section(text, me) {
+        .Some(p) => p,
+        .None => text.len(),
+    }
+    let body: str = text[me..end].clone().trim()
+    join_wrapped(body)
+}
+
+fn has_line_prefix(text: str, prefix: str) -> bool {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let pos: u64 = 0
+    while pos < n {
+        if std.text.matches_at(text, pos, prefix) { return true }
+        let nl: u64 = find_newline(b, pos)
+        if nl >= n { break }
+        pos = nl + 1
+    }
+    false
+}
+
+/// Writes "## vX.Y.Z (date)" with the notes under an emptied "## Unreleased" and deletes the fragments.
+pub fn release(root: str, version: str, date: str) -> str needs { std.sys.Fs } fails { CliError, std.sys.IoError, std.Malformed } {
+    if !valid_version(version) {
+        let shown: str = py_repr(version)
+        fail CliError { message: "version must look like v0.8.70, not $shown" }
+    }
+    let cl_path: str = std.path.join(root, "CHANGELOG.md")
+    let text: str = read_lf(cl_path)?
+    let marker: str = "## $version "
+    if has_line_prefix(text, marker) {
+        fail CliError { message: "CHANGELOG.md already has $version" }
+    }
+    let body: str = notes(root)?
+    if body.is_empty() {
+        fail CliError { message: "nothing to release: no fragments and an empty '## Unreleased'" }
+    }
+    let parts: SplitChangelog = split_changelog(text)?
+    let new_text: str = "${parts.head}\n## $version ($date)\n\n$body\n\n${parts.rest}"
+    std.sys.write_text(cl_path, new_text)?
+    let frags: Vec<FragmentRef> = fragments(root)?
+    for f in frags {
+        std.sys.Fs.remove(f.path)?
+    }
+    body
+}
+
+fn today() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt: std.time.DateTime = std.time.local(ts)?
+    std.time.format_date(dt.date)
+}
+
+fn out_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: changelog [--root DIR] [check | show | release vX.Y.Z [YYYY-MM-DD] | page vX.Y.Z]")
+}
+
+/// Runs one command with an explicit repository root; returns the process exit code.
+pub fn run_cli(args: Vec<str>, root: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { CliError, std.sys.IoError, std.Malformed } {
+    let cmd: str = if args.is_empty() { "show" } else { args[0].clone() }
+    if cmd == "check" {
+        let bad: Vec<str> = problems(root)?
+        for b in bad {
+            out_line("changes/$b")?
+        }
+        let count: u64 = fragments(root)?.len()
+        let status: str = if bad.is_empty() { "OK" } else { "${bad.len()} problem(s)" }
+        out_line("changelog: $count fragment(s), $status")?
+        return if bad.is_empty() { 0 } else { 1 }
+    }
+    if cmd == "show" {
+        out_line(notes(root)?)?
+        return 0
+    }
+    if cmd == "release" && (args.len() == 2 || args.len() == 3) {
+        let bad: Vec<str> = problems(root)?
+        if !bad.is_empty() {
+            for b in bad {
+                out_line("changes/$b")?
+            }
+            return 1
+        }
+        let version: str = args[1].clone()
+        let date: str = if args.len() == 3 { args[2].clone() } else { today()? }
+        release(root, version, date)?
+        out_line("CHANGELOG.md: wrote $version; fragments removed")?
+        return 0
+    }
+    if cmd == "page" && args.len() == 2 {
+        out_line(page(root, args[1])?)?
+        return 0
+    }
+    usage()
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let argv: Vec<str> = std.os.args()
+    let root: str = "."
+    let args: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < argv.len() {
+        if argv[i] == "--root" && i + 1 < argv.len() {
+            root = argv[i + 1].clone()
+            i += 2
+        } else {
+            args.push(argv[i].clone())
+            i += 1
+        }
+    }
+    try {
+        run_cli(args, root)?
+    } catch {
+        CliError { message } => {
+            std.sys.Stdio.eprintln(message)
+            1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("changelog: I/O error")
+            1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("changelog: file is not valid UTF-8")
+            1
+        }
+    }
+}

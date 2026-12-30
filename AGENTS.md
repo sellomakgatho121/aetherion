@@ -21,6 +21,10 @@ plugin inside Hermes on the phone (Python), `phone/` the phone-side install and 
 Hermes and its patches, `relay/` small services the owner deploys (the Report a problem relay), `tools/` tests and
 developer tools, `docs/` spec, status, decisions and plans.
 
+- New standalone tools and CLIs in `tools/` are written in Blood (0.0.28) in the `tools/blood/` workspace; existing
+  Python and shell tools keep their stack until ported one at a time. See [tools/blood/AGENTS.md](tools/blood/AGENTS.md)
+  for its commands, and `tools/check.sh blood` or `docs/spec/07-01-build-commands.md` for building and testing them.
+
 - Changes users notice go in a new file in [changes/](changes/README.md) (a plain-words headline first, and a `rank`
   so the biggest changes lead the release notes), never at the top of CHANGELOG.md; checks and
   project rules are also in [CONTRIBUTING.md](CONTRIBUTING.md).
