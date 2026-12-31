@@ -1,0 +1,91 @@
+namespace version_code
+
+// Port of tools/version-code.sh: prints the Android versionCode for a release version.
+// Same output and exit codes. A leading v is fine; a missing patch counts as 0.
+
+pub enum Failure {
+    BadFormat { shown: str }
+    TooBig { major: u64 }
+    TooLow { version: str, code: u64 }
+}
+
+fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+fn parse_number(b: [u8], start: u64, end: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = start
+    while i < end {
+        n = n * 10 + (b[i] - '0').to_u64()
+        i += 1
+    }
+    n
+}
+
+/// a.b.c (a leading v allowed, c optional): a*1000000 + b*1000 + c, above 908.
+pub fn version_code(input: str) -> Result<u64, Failure> {
+    let b: [u8] = input
+    let n: u64 = b.len()
+    let i: u64 = 0
+    if n > 0 && b[0] == 'v' { i = 1 }
+    let v_start: u64 = i
+
+    // major: 1..4 digits
+    let major_start: u64 = i
+    while i < n && is_digit(b[i]) && i - major_start < 4 { i += 1 }
+    if i == major_start || (i < n && is_digit(b[i])) { return .Err(.BadFormat { shown: input.clone() }) }
+    if i >= n || b[i] != '.' { return .Err(.BadFormat { shown: input.clone() }) }
+    let major: u64 = parse_number(b, major_start, i)
+    i += 1
+
+    // minor: 1..3 digits
+    let minor_start: u64 = i
+    while i < n && is_digit(b[i]) && i - minor_start < 3 { i += 1 }
+    if i == minor_start || (i < n && is_digit(b[i])) { return .Err(.BadFormat { shown: input.clone() }) }
+    let minor: u64 = parse_number(b, minor_start, i)
+
+    // optional patch: '.' and 1..3 digits
+    let patch: u64 = 0
+    if i < n {
+        if b[i] != '.' { return .Err(.BadFormat { shown: input.clone() }) }
+        i += 1
+        let patch_start: u64 = i
+        while i < n && is_digit(b[i]) && i - patch_start < 3 { i += 1 }
+        if i == patch_start || (i < n && is_digit(b[i])) { return .Err(.BadFormat { shown: input.clone() }) }
+        patch = parse_number(b, patch_start, i)
+    }
+    if i != n { return .Err(.BadFormat { shown: input.clone() }) }
+
+    if major > 2099 { return .Err(.TooBig { major }) }
+    let code: u64 = major * 1000000 + minor * 1000 + patch
+    if code <= 908 { return .Err(.TooLow { version: input[v_start..n].clone(), code }) }
+    .Ok(code)
+}
+
+pub fn failure_message(failure: Failure) -> str {
+    match failure {
+        .BadFormat { shown } => "version-code: '$shown' is not a.b.c with b and c at most 999",
+        .TooBig { major } => "version-code: $major is too big a major version (Android allows codes up to 2100000000)",
+        .TooLow { version, code } => "version-code: $version gives $code, not above 908 (v0.9.8): updates would be refused",
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let argv: Vec<str> = std.os.args()
+    let arg: str = if argv.len() > 0 { argv[0].clone() } else { "" }
+    match version_code(arg) {
+        .Ok(code) => {
+            try {
+                std.sys.Stdio.write_out("$code\n")?
+                0
+            } catch {
+                std.sys.IoError { .. } => 1,
+            }
+        },
+        .Err(failure) => {
+            std.sys.Stdio.eprintln(failure_message(failure))
+            1
+        },
+    }
+}

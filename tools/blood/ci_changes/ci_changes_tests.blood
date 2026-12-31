@@ -1,0 +1,49 @@
+namespace ci_changes
+
+fn out(input: str) -> str {
+    render(input)
+}
+
+test "main runs everything" {
+    assert out("all\n") == "web=true\ncontract=true\npatches=true\n"
+}
+
+test "docs, plugin and android only: nothing slow" {
+    assert out("docs/spec/03-04-composer.md\nREADME.md\nchanges/2026-11-01-x.md\n") == "web=false\ncontract=false\npatches=false\n"
+    assert out("hermes-plugin/hermes-mobile/__init__.py\ntools/test_canvas.py\n") == "web=false\ncontract=false\npatches=false\n"
+    assert out("android/src/com/omarqaterge/hermesmobile/MainActivity.java\n") == "web=false\ncontract=false\npatches=false\n"
+}
+
+test "web and contract groups" {
+    assert out("web/src/gateway.ts\n") == "web=true\ncontract=false\npatches=false\n"
+    assert out("tools/web-e2e/checks/03-streaming-and-goal.cjs\n") == "web=true\ncontract=false\npatches=false\n"
+    assert out("tools/web-e2e/mock.cjs\n") == "web=true\ncontract=true\npatches=false\n"
+    assert out("web/vendor/hermes-shared/.hermes-commit\n") == "web=true\ncontract=true\npatches=true\n"
+    assert out("tools/hermes-contract/contract.cjs\n") == "web=false\ncontract=true\npatches=false\n"
+    assert out("hermes/patches/0001-x.patch\n") == "web=false\ncontract=true\npatches=true\n"
+    assert out(".github/workflows/ci.yml\n") == "web=true\ncontract=true\npatches=true\n"
+}
+
+test "patches group" {
+    assert out("phone/bootstrap.sh\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("tools/device-lock.sh\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("tools/pack_image.py\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("tools/web-e2e/run.sh\n") == "web=true\ncontract=false\npatches=false\n"
+    assert out("hermes-plugin/hermes-mobile/local_auth.py\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("hermes-plugin/hermes-mobile/dashboard/plugin_api.py\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("hermes-plugin/hermes-mobile/cron_ticker.py\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("tools/local-auth-vectors.json\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("android/build.sh\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("android/src/com/omarqaterge/hermesmobile/LocalServer.java\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("android/src/com/omarqaterge/hermesmobile/LocalAuth.java\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("android/src/com/omarqaterge/hermesmobile/LocalClient.java\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("tools/local_fake_server.py\n") == "web=false\ncontract=false\npatches=true\n"
+    assert out("tools/local_auth_cases.py\n") == "web=false\ncontract=false\npatches=true\n"
+}
+
+test "line reading matches bash read" {
+    assert out("") == "web=false\ncontract=false\npatches=false\n"
+    assert out("web/src/gateway.ts") == "web=false\ncontract=false\npatches=false\n"
+    assert out("\n") == "web=false\ncontract=false\npatches=false\n"
+    assert out("web/a.ts\nweb/b.ts\n") == "web=true\ncontract=false\npatches=false\n"
+}

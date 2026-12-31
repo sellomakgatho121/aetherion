@@ -26,9 +26,12 @@ Phase 0 results (2026-12-31):
   [relay path](../decisions/blood-relay-path.md),
   [workspace layout](../decisions/blood-workspace-layout.md).
 
-**Next**: finish `linux-arm64` sysroot/CI verification, review/merge the plan + Phase 0 docs, then start Phase 1
-(port remaining developer tools/CLIs to Blood using the `tools/blood/changelog` parity pattern), beginning with the
-small, test-covered scripts (e.g. `phone/keep_note.py`, `tools/devtoken.py`).
+Phase 1 (in progress, 2026-12-31):
+- Ported `tools/version-code.sh` to `tools/blood/version_code/` (unit tests 15; parity test `tools/test_version_code_parity.py`, 29 cases + documented no-arg difference).
+- Ported `tools/ci-changes.sh` to `tools/blood/ci_changes/` (unit tests; parity test `tools/test_ci_changes_parity.py`, 38 stdin cases including unterminated final line).
+- Workspace gate: `blood check`, `blood lint`, `blood test` pass (20 tests); all three binaries build (`changelog`, `version_code`, `ci_changes`). Wired builds + parity tests into `tools/check.sh` blood group and CI `blood` job; spec 07-01/07-02/07-04 updated.
+
+**Next**: continue Phase 1 — port the next small test-covered tools (e.g. `tools/check-verified.sh`, `tools/check-attribution.sh`, `tools/stats.sh`, `phone/keep_note.py`, `tools/devtoken.py`); finish `linux-arm64` sysroot/CI verification; open/merge the PR for the branch.
 
 **Needs a real phone**: Android shell (Phase 4), Hermes plugin runtime (Phase 3), phone-side scripts (Phase 2) and
 WebView UI (Phase 5).

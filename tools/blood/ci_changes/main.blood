@@ -1,0 +1,109 @@
+namespace ci_changes
+
+// Port of tools/ci-changes.sh: which slow check groups a change needs.
+// Reads changed paths (one per line) on stdin, or the word "all", and prints
+// web=, contract= and patches= lines. A line with no trailing newline is not read
+// (the script uses `while read`).
+
+@derive(Copy)
+pub struct Flags {
+    web: bool
+    contract: bool
+    patches: bool
+}
+
+fn classify_line(p: str, mut f: Flags) {
+    // First case: the slow check groups that always run on the workflow / this file.
+    if p == "all" || p == ".github/workflows/ci.yml" || p == "tools/ci-changes.sh" {
+        f.web = true
+        f.contract = true
+        f.patches = true
+    }
+    if p.starts_with("web/vendor/") {
+        f.web = true
+        f.contract = true
+    } else if p.starts_with("web/") {
+        f.web = true
+    }
+    if p == "tools/web-e2e/mock.cjs" || p == "tools/web-e2e/package.json" ||
+       p == "tools/web-e2e/package-lock.json" || p.starts_with("tools/web-e2e/fixtures/") {
+        f.web = true
+        f.contract = true
+    } else if p.starts_with("tools/web-e2e/") {
+        f.web = true
+    }
+    if p.starts_with("tools/hermes-contract/") || p.starts_with("hermes/") {
+        f.contract = true
+    }
+
+    // Second case: the Hermes patches and phone-script tests.
+    if p.starts_with("hermes/") || p.starts_with("phone/") ||
+       p == "web/vendor/hermes-shared/.hermes-commit" {
+        f.patches = true
+    } else if p == "hermes-plugin/hermes-mobile/local_auth.py" ||
+              p == "tools/local-auth-vectors.json" || p == "android/build.sh" {
+        f.patches = true
+    } else if p == "hermes-plugin/hermes-mobile/dashboard/plugin_api.py" ||
+              p == "hermes-plugin/hermes-mobile/cron_ticker.py" {
+        f.patches = true
+    } else if p == "tools/local_fake_server.py" || p == "tools/local_auth_cases.py" {
+        f.patches = true
+    } else if p == "android/src/com/omarqaterge/hermesmobile/LocalAuth.java" ||
+              p == "android/src/com/omarqaterge/hermesmobile/LocalClient.java" ||
+              p == "android/src/com/omarqaterge/hermesmobile/LocalServer.java" {
+        f.patches = true
+    } else if p.starts_with("tools/") && p[6..p.len()].contains("/") {
+        // tools/*/*: no group (the script's empty branch)
+    } else if p.starts_with("tools/") && (p.ends_with(".sh") || p.ends_with(".ps1")) {
+        f.patches = true
+    } else if p == "tools/pack_image.py" {
+        f.patches = true
+    }
+}
+
+pub fn classify(input: str) -> Flags {
+    let f = Flags { web: false, contract: false, patches: false }
+    let b: [u8] = input
+    let n: u64 = b.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if b[i] == '\n' {
+            let line: str = input[start..i].clone()
+            classify_line(line, mut f)
+            start = i + 1
+        }
+        i += 1
+    }
+    f
+}
+
+pub fn render(input: str) -> str {
+    let f = classify(input)
+    let out: str = ""
+    out.push("web=")
+    out.push(if f.web { "true" } else { "false" })
+    out.push("\ncontract=")
+    out.push(if f.contract { "true" } else { "false" })
+    out.push("\npatches=")
+    out.push(if f.patches { "true" } else { "false" })
+    out.push("\n")
+    out
+}
+
+fn stdin_text() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {}
+    buf.to_str()?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = stdin_text()?
+        std.sys.Stdio.write_out(render(input))?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 1,
+    }
+}

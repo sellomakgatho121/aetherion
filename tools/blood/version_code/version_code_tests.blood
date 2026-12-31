@@ -1,0 +1,44 @@
+namespace version_code
+
+fn code_of(s: str) -> u64 {
+    version_code(s).ok() ?? 0
+}
+
+test "valid versions" {
+    assert code_of("0.9.9") == 9009
+    assert code_of("v0.9.9") == 9009
+    assert code_of("0.10.0") == 10000
+    assert code_of("0.9.999") == 9999
+    assert code_of("1.0") == 1000000
+    assert code_of("1.2.3") == 1002003
+    assert code_of("0.09.010") == 9010
+    assert code_of("2099.999.999") == 2099999999
+    assert code_of("0.0.909") == 909
+    assert code_of("0.9") == 9000
+    assert code_of("0.9.100") < code_of("0.10.0")
+}
+
+test "refused versions" {
+    assert version_code("0.0.5").is_err()
+    assert version_code("0.0.908").is_err()
+    assert version_code("0.9.1000").is_err()
+    assert version_code("0.1000.0").is_err()
+    assert version_code("2100.0.0").is_err()
+    assert version_code("").is_err()
+    assert version_code("abc").is_err()
+    assert version_code("1.2.3.4").is_err()
+    assert version_code("1.2.x").is_err()
+    assert version_code("-1.2.3").is_err()
+    assert version_code("1.2.3 ").is_err()
+    assert version_code("vv1.2.3").is_err()
+    assert version_code("02099.999.999").is_err()
+}
+
+test "messages match the script" {
+    let f1 = version_code("0.0.908").err() ?? .BadFormat { shown: "" }
+    assert failure_message(f1) == "version-code: 0.0.908 gives 908, not above 908 (v0.9.8): updates would be refused"
+    let f2 = version_code("2100.0.0").err() ?? .BadFormat { shown: "" }
+    assert failure_message(f2) == "version-code: 2100 is too big a major version (Android allows codes up to 2100000000)"
+    let f3 = version_code("--help").err() ?? .TooBig { major: 0 }
+    assert failure_message(f3) == "version-code: '--help' is not a.b.c with b and c at most 999"
+}

@@ -6,9 +6,13 @@ stay as they are until ported one at a time.
 
 ## Layout
 
-- `workspace.blood`: the Blood workspace (`members: ["changelog"]`, `toolchain: "0.0.28"`).
+- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes"]`, `toolchain: "0.0.28"`).
 - `changelog/`: the full port of `tools/changelog.py` (`check`, `show`, `release`, `page`, same output and exit
   codes). `changelog.blood` is the program, `changelog_tests.blood` its tests.
+- `version_code/`: the port of `tools/version-code.sh` (`a.b.c` -> Android versionCode, same output and exit codes).
+  `main.blood` is the program, `version_code_tests.blood` its tests.
+- `ci_changes/`: the port of `tools/ci-changes.sh` (changed paths on stdin -> `web=`, `contract=`, `patches=` lines,
+  same output and exit codes). `main.blood` is the program, `ci_changes_tests.blood` its tests.
 
 ## Commands (run from `tools/blood`)
 
@@ -16,19 +20,29 @@ stay as they are until ported one at a time.
     blood lint
     blood test
     blood build changelog -o build/changelog
+    blood build version_code -o build/version_code
+    blood build ci_changes -o build/ci_changes
 
-Always pass `-o` when building the changelog binary: without it, Blood names the output `changelog` in the workspace
-root, which is the package folder (on Windows it adds `.exe`, which is why it happens to work there).
+Always pass `-o` when building a binary: without it, Blood names the output after the package in the workspace root,
+which is the package folder (on Windows it adds `.exe`, which is why it happens to work there).
 `tools/blood/build/` is ignored by `.gitignore`. Native builds and tests need Clang 16+ and a linker: on Windows,
 LLVM (`clang`, `lld-link`), MSVC C++ Build Tools and the Windows SDK; on Linux, Clang. `blood test --engine vm` cannot run
-`changelog_tests.blood`: the tests use host-backed layers (`SystemFs`, `Env.Test`, `Stdio.Capture`), which the VM
-engine refuses. Use the default native engine.
+`changelog_tests.blood` (the tests use host-backed layers `SystemFs`, `Env.Test`, `Stdio.Capture`, which the VM engine
+refuses). Use the default native engine.
 
-## Parity with `tools/changelog.py`
+## Parity tests
 
-`tools/test_changelog_parity.py` builds the binary (`blood build changelog -o ...`) and runs it beside the Python
-module on the same fixture repositories, comparing exit status, stdout, stderr and the files left behind. Intentional
-differences, not compared as text: usage is one line on stderr (Python prints its docstring to stdout), both exit 2;
-I/O errors print `changelog: I/O error` (Python shows a traceback), both exit 1; `--root DIR` with a current-directory
-default root replaces the Python module's script-relative root. `tools/check.sh blood` and CI's `blood` job run the
-Blood checks and the parity tests.
+- `tools/test_changelog_parity.py`: builds `changelog` and runs it beside `tools/changelog.py` on the same fixture
+  repositories, comparing exit status, stdout, stderr and the files left behind. Intentional differences, not compared
+  as text: usage is one line on stderr (Python prints its docstring to stdout), both exit 2; I/O errors print
+  `changelog: I/O error` (Python shows a traceback), both exit 1; `--root DIR` with a current-directory default root
+  replaces the Python module's script-relative root.
+- `tools/test_version_code_parity.py`: builds `version_code` and compares exit status, stdout and stderr with
+  `tools/version-code.sh` over the script's cases and edge cases (no argument is the documented difference: bash's
+  `set -u` prints an unbound-variable error, the Blood port prints the invalid-format message; both exit 1).
+- `tools/test_ci_changes_parity.py`: builds `ci_changes` and feeds it the same stdin bytes as `tools/ci-changes.sh`,
+  comparing exit status, stdout and stderr (including lines without a trailing newline, which bash `read` ignores).
+
+`tools/check.sh blood` and CI's `blood` job run the Blood checks, builds and all parity tests. On Windows the parity
+tests need a real bash (Git Bash; set `BASH` if it is not found), while `blood check`, `blood lint` and `blood test`
+only need Blood + Clang/lld-link + MSVC.
