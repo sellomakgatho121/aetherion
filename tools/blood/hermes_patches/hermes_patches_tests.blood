@@ -1,0 +1,54 @@
+namespace hermes_patches
+
+test "first line sha needs From, 40 lowercase hex, then a space" {
+    let sha: str = "0123456789abcdef0123456789abcdef01234567"
+    assert first_line_sha("From ${sha} Mon Sep 17 00:00:00 2001\nSubject: x\n") == sha
+    assert first_line_sha("From ${sha} \n") == sha
+    assert first_line_sha("From ${sha} x\r\nrest") == sha
+    assert first_line_sha("From ${sha}\n") == ""
+    assert first_line_sha("From ${sha}") == ""
+    assert first_line_sha("From ${sha}x\n") == ""
+    assert first_line_sha("From 0123456789abcdef0123456789abcdef0123456 x\n") == ""
+    assert first_line_sha("From 0123456789abcdef0123456789abcdef012345678 x\n") == ""
+    assert first_line_sha("From 0123456789ABCDEF0123456789abcdef01234567 x\n") == ""
+    assert first_line_sha("From 0123456789abcdef0123456789abcdef0123456g x\n") == ""
+    assert first_line_sha("from ${sha} x\n") == ""
+    assert first_line_sha(" From ${sha} x\n") == ""
+    assert first_line_sha("Subject: x\nFrom ${sha} x\n") == ""
+    assert first_line_sha("") == ""
+    assert first_line_sha("From ") == ""
+}
+
+test "is patch name follows the bash glob" {
+    assert is_patch_name("0001-fix.patch")
+    assert is_patch_name("a.patch")
+    assert is_patch_name("a.b.c.patch")
+    assert !is_patch_name("")
+    assert !is_patch_name("a.PATCH")
+    assert !is_patch_name("a.patch.bak")
+    assert !is_patch_name(".hidden.patch")
+    assert !is_patch_name(".patch")
+    assert !is_patch_name("patch")
+}
+
+test "filter patch names keeps only patches in byte order" {
+    let names: Vec<str> = Vec.new()
+    names.push("0002-b.patch")
+    names.push("README.md")
+    names.push(".hidden.patch")
+    names.push("0001-a.patch")
+    names.push("0003-c.PATCH")
+    names.push("B-upper.patch")
+    names.push("not-a-patch")
+    let got: Vec<str> = filter_patch_names(names)
+    assert got.len() == 3
+    let joined: str = ""
+    for n in got {
+        joined.push(n)
+        joined.push(",")
+    }
+    assert joined == "0001-a.patch,0002-b.patch,B-upper.patch,"
+
+    let empty: Vec<str> = Vec.new()
+    assert filter_patch_names(empty).len() == 0
+}

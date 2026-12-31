@@ -6,7 +6,7 @@ stay as they are until ported one at a time.
 
 ## Layout
 
-- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution"]`, `toolchain: "0.0.28"`).
+- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution", "hermes_patches"]`, `toolchain: "0.0.28"`).
 - `changelog/`: the full port of `tools/changelog.py` (`check`, `show`, `release`, `page`, same output and exit
   codes). `changelog.blood` is the program, `changelog_tests.blood` its tests.
 - `version_code/`: the port of `tools/version-code.sh` (`a.b.c` -> Android versionCode, same output and exit codes).
@@ -20,6 +20,13 @@ stay as they are until ported one at a time.
   credit an AI tool in the author, the committer or a message line; same output and exit codes). `main.blood` is the
   program, `check_attribution_tests.blood` its tests. It runs in the current directory (the original starts in the
   checkout the script lives in); message text goes through the same `printf %b` escapes (`expand_b`).
+- `hermes_patches/`: the port of `phone/hermes-patches.sh` (status, apply or revert `hermes/patches/*.patch` on the
+  Hermes checkout `HERMES_AGENT_DIR`, default `$HOME/.hermes/hermes-agent`; same output and exit codes). `main.blood`
+  is the program, `hermes_patches_tests.blood` its tests. The default patch dir is `hermes/patches` under the current
+  directory (the script resolves it from its own location). Documented differences: a missing patch dir or checkout
+  prints one error line instead of bash's `cd` error (both exit 1); an empty patch dir is an empty list (bash keeps the
+  literal glob and reports `conflict *.patch` with sed's read error); the usage line names `hermes-patches.sh`
+  whatever the script path was.
 
 ## Commands (run from `tools/blood`)
 
@@ -31,6 +38,7 @@ stay as they are until ported one at a time.
     blood build ci_changes -o build/ci_changes
     blood build check_verified -o build/check_verified
     blood build check_attribution -o build/check_attribution
+    blood build hermes_patches -o build/hermes_patches
 
 Always pass `-o` when building a binary: without it, Blood names the output after the package in the workspace root,
 which is the package folder (on Windows it adds `.exe`, which is why it happens to work there).
@@ -59,6 +67,13 @@ refuses). Use the default native engine.
   git ranges (including invalid and empty ones) and `--stdin` records covering author, committer and message credits,
   `printf %b` escapes, control bytes, tabs, Unicode and a merge. One documented difference: bash warns on stderr when
   `printf %b` sees `\x` without a hex digit; the port stays quiet. Needs `git` and `bash`.
+- `tools/test_hermes_patches_parity.py`: builds `hermes_patches` and a temp git repository (a fake Hermes checkout with
+  upstream, applied, pending, pending-2, short-`From` and conflicting patches under `hermes/patches`, plus a
+  conflict-free `hermes/patches-ok`) and compares exit status, stdout, stderr, `git diff` and
+  `git status --porcelain` with `phone/hermes-patches.sh` for status, apply (conflict rollback and success), revert
+  and an unknown command, with the default and an explicit patch dir. The script is copied into a `phone/` folder in
+  the temp repository so its script-relative default patch dir equals the port's current-directory default. The
+  documented differences above are not compared. Needs `git` and `bash`.
 
 `tools/check.sh blood` and CI's `blood` job run the Blood checks, builds and all parity tests. On Windows the parity
 tests need a real bash (Git Bash; set `BASH` if it is not found), while `blood check`, `blood lint` and `blood test`

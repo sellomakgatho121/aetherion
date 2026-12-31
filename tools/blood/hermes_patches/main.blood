@@ -1,0 +1,230 @@
+namespace hermes_patches
+
+// Port of phone/hermes-patches.sh: status, apply or revert hermes/patches/*.patch on the Hermes checkout
+// (HERMES_AGENT_DIR, default $HOME/.hermes/hermes-agent). A patch is upstream (its "From <sha>" first line is in
+// HEAD), applied (reverse-applies cleanly), pending (applies) or conflict. apply is all or nothing: a conflict
+// undoes what this run applied and exits 2; revert removes applied patches in reverse order.
+//   hermes_patches [status|apply|revert] [patch dir]
+// Differences from the script: a missing patch dir or checkout prints one error line instead of bash's cd error
+// (same exit 1); the default patch dir is hermes/patches under the current directory, not under the script.
+
+const USAGE: str = "usage: hermes-patches.sh status|apply|revert [patch dir]"
+
+/// The commit id from a format-patch first line "From <40 lowercase hex> ...", or "" otherwise
+/// (sed -n '1s/^From \([0-9a-f]\{40\}\) .*/\1/p').
+pub fn first_line_sha(text: str) -> str {
+    let b: [u8] = text
+    if b.len() < 46 { return "" }
+    let prefix: [u8] = "From "
+    let i: u64 = 0
+    while i < 5 {
+        if b[i] != prefix[i] { return "" }
+        i += 1
+    }
+    while i < 45 {
+        let c: u8 = b[i]
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return "" }
+        i += 1
+    }
+    if b[45] != ' ' { return "" }
+    text[5..45].clone()
+}
+
+/// Whether bash's *.patch glob (which skips dot files) matches an entry name.
+pub fn is_patch_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    if name.starts_with(".") { return false }
+    name.ends_with(".patch")
+}
+
+/// The patch file names a directory listing yields, sorted the way bash's *.patch glob expands them.
+pub fn filter_patch_names(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for n in names {
+        if is_patch_name(n) {
+            out.push(n.clone())
+        }
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    out
+}
+
+fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { .. } => 1,
+        .Unknown => 1,
+    }
+}
+
+fn git_quiet(agent: str, args: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, agent)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Null
+    let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+    exit_code(out.status)
+}
+
+fn git_inherit(agent: str, args: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, agent)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+    exit_code(out.status)
+}
+
+fn ancestor_args(sha: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("merge-base")
+    v.push("--is-ancestor")
+    v.push(sha.clone())
+    v.push("HEAD")
+    v
+}
+
+fn check_args(reverse: bool, patch: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("apply")
+    if reverse { v.push("-R") }
+    v.push("--check")
+    v.push(patch.clone())
+    v
+}
+
+fn apply_args(reverse: bool, patch: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("apply")
+    if reverse { v.push("-R") }
+    v.push(patch.clone())
+    v
+}
+
+/// Classifies one patch against the checkout: "upstream", "applied", "pending" or "conflict".
+pub fn state(agent: str, patch_path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let text: str = std.sys.Fs.read_text(patch_path)?
+    let sha: str = first_line_sha(text)
+    if !sha.is_empty() && git_quiet(agent, ancestor_args(sha))? == 0 { return "upstream" }
+    if git_quiet(agent, check_args(true, patch_path))? == 0 { return "applied" }
+    if git_quiet(agent, check_args(false, patch_path))? == 0 { return "pending" }
+    "conflict"
+}
+
+/// The *.patch files in dir, in glob order.
+pub fn list_patches(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    let raw: Vec<str> = Vec.new()
+    for e in entries {
+        raw.push(e.name.clone())
+    }
+    filter_patch_names(raw)
+}
+
+fn agent_under(home: Option<str>) -> str {
+    match home {
+        .Some(h) => if h.is_empty() { "/.hermes/hermes-agent" } else { std.path.join(h, ".hermes/hermes-agent") },
+        .None => "/.hermes/hermes-agent",
+    }
+}
+
+fn default_agent() -> str needs { std.sys.Env } {
+    agent_under(std.sys.Env.var("HOME"))
+}
+
+fn out_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+fn fail_conflict(agent: str, done: Vec<str>, name: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let i: u64 = done.len()
+    while i > 0 {
+        i -= 1
+        let rc: u8 = git_inherit(agent, apply_args(true, done[i]))?
+        if rc != 0 { return rc }
+    }
+    std.sys.Stdio.eprintln("conflict ${name}: the agent changed there, the patch needs updating; nothing was changed")
+    2
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let cmd: str = if args.len() > 0 && !args[0].is_empty() { args[0].clone() } else { "status" }
+    let agent: str = match std.sys.Env.var("HERMES_AGENT_DIR") {
+        .Some(d) => if d.is_empty() { default_agent() } else { d },
+        .None => default_agent(),
+    }
+    let raw_dir: str = if args.len() > 1 && !args[1].is_empty() { args[1].clone() } else { "hermes/patches" }
+    let dir: str = std.path.resolve(raw_dir)?
+    let is_dir: bool = std.sys.Fs.stat(agent)?.kind is .Dir
+    if !is_dir { return 1 }
+    let patches: Vec<str> = list_patches(dir)?
+    if cmd == "status" {
+        for name in patches {
+            let p: str = std.path.join(dir, name)
+            let s: str = state(agent, p)?
+            out_line("${s} ${name}")?
+        }
+        return 0
+    }
+    if cmd == "apply" {
+        let done: Vec<str> = Vec.new()
+        for name in patches {
+            let p: str = std.path.join(dir, name)
+            let s: str = state(agent, p)?
+            if s == "conflict" {
+                return fail_conflict(agent, done, name)?
+            }
+            if s == "pending" {
+                let rc: u8 = git_inherit(agent, apply_args(false, p))?
+                if rc != 0 { return rc }
+                done.push(p.clone())
+                out_line("applied ${name}")?
+            } else {
+                out_line("already in ${name}")?
+            }
+        }
+        return 0
+    }
+    if cmd == "revert" {
+        let i: u64 = patches.len()
+        while i > 0 {
+            i -= 1
+            let name: str = patches[i].clone()
+            let p: str = std.path.join(dir, name)
+            let s: str = state(agent, p)?
+            if s == "applied" {
+                let rc: u8 = git_inherit(agent, apply_args(true, p))?
+                if rc != 0 { return rc }
+                out_line("reverted ${name}")?
+            }
+        }
+        return 0
+    }
+    std.sys.Stdio.eprintln(USAGE)
+    1
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let argv: Vec<str> = std.os.args()
+    try {
+        run(argv)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("hermes-patches: I/O error")
+            1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("hermes-patches: file is not valid UTF-8")
+            1
+        }
+    }
+}

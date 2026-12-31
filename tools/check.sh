@@ -66,7 +66,7 @@ case "${1:-}" in
     want '^(hermes-plugin/|relay/|android/src/com/omarqaterge/hermesmobile/(Local(Auth|Client|Dashboard|Key|Server)|EventsListener)\.java$|tools/test_[a-z_]+\.py$|tools/[a-z_]+\.py$|tools/local-auth-vectors\.json$|phone/hm-local$)' && groups+=(plugin)
     printf '%s\n' "$ci" | grep -qx 'patches=true' && groups+=(patches)
     want '^(android/|tools/(java-check|api-check|test_setup_lines|test_pending_ask|test_install_phase|test_bridge_key|test_diag_log|test_update_url|test_update_version|test_version_code|version-code|test_autostart|test_devtools_guard|test_notification_unlock|test_keystore_pass|test_local_auth|test_local_server|test_local_key|test_events_listener|test_local_dashboard)\.sh$|tools/local-auth-vectors\.json$)' && groups+=(android)
-    want '^(tools/blood/|tools/changelog\.py$|tools/test_changelog_parity\.py$|tools/version-code\.sh$|tools/test_version_code_parity\.py$|tools/ci-changes\.sh$|tools/test_ci_changes_parity\.py$|tools/check-verified\.sh$|tools/test_check_verified_parity\.py$|tools/check-attribution\.sh$|tools/test_check_attribution_parity\.py$)' && groups+=(blood)
+    want '^(tools/blood/|tools/changelog\.py$|tools/test_changelog_parity\.py$|tools/version-code\.sh$|tools/test_version_code_parity\.py$|tools/ci-changes\.sh$|tools/test_ci_changes_parity\.py$|tools/check-verified\.sh$|tools/test_check_verified_parity\.py$|tools/check-attribution\.sh$|tools/test_check_attribution_parity\.py$|tools/hermes-patches\.sh$|tools/test_hermes_patches_parity\.py$)' && groups+=(blood)
     ;;
   *) groups=("$@") ;;
 esac
@@ -117,12 +117,14 @@ for g in ${groups[@]+"${groups[@]}"}; do
         run "blood build ci_changes" bash -c 'cd tools/blood && blood build ci_changes -o build/ci_changes'
         run "blood build check_verified" bash -c 'cd tools/blood && blood build check_verified -o build/check_verified'
         run "blood build check_attribution" bash -c 'cd tools/blood && blood build check_attribution -o build/check_attribution'
+        run "blood build hermes_patches" bash -c 'cd tools/blood && blood build hermes_patches -o build/hermes_patches'
         run "blood test" bash -c 'cd tools/blood && blood test'
         run "test_changelog_parity.py" python3 tools/test_changelog_parity.py
         run "test_version_code_parity.py" python3 tools/test_version_code_parity.py
         run "test_ci_changes_parity.py" python3 tools/test_ci_changes_parity.py
         run "test_check_verified_parity.py" python3 tools/test_check_verified_parity.py
         run "test_check_attribution_parity.py" python3 tools/test_check_attribution_parity.py
+        run "test_hermes_patches_parity.py" python3 tools/test_hermes_patches_parity.py
       fi
       ;;
     *) echo "unknown group: $g (web, plugin, patches, android, blood)"; failed=$((failed + 1)) ;;

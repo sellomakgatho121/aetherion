@@ -1,0 +1,5 @@
+Package {
+    name: "hermes_patches"
+    version: "0.1.0"
+    entry: "hermes_patches.main"
+}
