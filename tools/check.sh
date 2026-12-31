@@ -5,7 +5,7 @@
 #   tools/check.sh web plugin only these groups
 # Groups: spec (always: check_spec.py, changelog.py check, check-attribution.sh, review_checklist.py --check), web (typecheck, unit tests, browser e2e), plugin,
 # patches (Hermes patches and phone scripts), android and blood (the Blood tools in tools/blood/: check, lint, native
-# tests and test_changelog_parity.py). The plugin, patches and android commands are read from the matching jobs in
+# tests and the parity tests). The plugin, patches and android commands are read from the matching jobs in
 # .github/workflows/ci.yml, so a test added there runs here too. Something the machine lacks (JDK, Android SDK, network
 # for the pinned Hermes, blood, Clang for native Blood builds) is reported as SKIP, not FAIL; CI still runs it. The
 # Hermes contract check (tools/hermes-contract/run.sh) is CI-only. Before the summary it prints, as notes that fail nothing, the
@@ -66,7 +66,7 @@ case "${1:-}" in
     want '^(hermes-plugin/|relay/|android/src/com/omarqaterge/hermesmobile/(Local(Auth|Client|Dashboard|Key|Server)|EventsListener)\.java$|tools/test_[a-z_]+\.py$|tools/[a-z_]+\.py$|tools/local-auth-vectors\.json$|phone/hm-local$)' && groups+=(plugin)
     printf '%s\n' "$ci" | grep -qx 'patches=true' && groups+=(patches)
     want '^(android/|tools/(java-check|api-check|test_setup_lines|test_pending_ask|test_install_phase|test_bridge_key|test_diag_log|test_update_url|test_update_version|test_version_code|version-code|test_autostart|test_devtools_guard|test_notification_unlock|test_keystore_pass|test_local_auth|test_local_server|test_local_key|test_events_listener|test_local_dashboard)\.sh$|tools/local-auth-vectors\.json$)' && groups+=(android)
-    want '^(tools/blood/|tools/changelog\.py$|tools/test_changelog_parity\.py$|tools/version-code\.sh$|tools/test_version_code_parity\.py$|tools/ci-changes\.sh$|tools/test_ci_changes_parity\.py$)' && groups+=(blood)
+    want '^(tools/blood/|tools/changelog\.py$|tools/test_changelog_parity\.py$|tools/version-code\.sh$|tools/test_version_code_parity\.py$|tools/ci-changes\.sh$|tools/test_ci_changes_parity\.py$|tools/check-verified\.sh$|tools/test_check_verified_parity\.py$)' && groups+=(blood)
     ;;
   *) groups=("$@") ;;
 esac
@@ -115,10 +115,12 @@ for g in ${groups[@]+"${groups[@]}"}; do
         run "blood build changelog" bash -c 'cd tools/blood && blood build changelog -o build/changelog'
         run "blood build version_code" bash -c 'cd tools/blood && blood build version_code -o build/version_code'
         run "blood build ci_changes" bash -c 'cd tools/blood && blood build ci_changes -o build/ci_changes'
+        run "blood build check_verified" bash -c 'cd tools/blood && blood build check_verified -o build/check_verified'
         run "blood test" bash -c 'cd tools/blood && blood test'
         run "test_changelog_parity.py" python3 tools/test_changelog_parity.py
         run "test_version_code_parity.py" python3 tools/test_version_code_parity.py
         run "test_ci_changes_parity.py" python3 tools/test_ci_changes_parity.py
+        run "test_check_verified_parity.py" python3 tools/test_check_verified_parity.py
       fi
       ;;
     *) echo "unknown group: $g (web, plugin, patches, android, blood)"; failed=$((failed + 1)) ;;

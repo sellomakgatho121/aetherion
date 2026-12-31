@@ -1,0 +1,57 @@
+namespace check_verified
+
+test "verified line forms" {
+    assert has_verified_line("Verified: tools/check.sh web; no phone")
+    assert has_verified_line("subject\n\nVerified: none (docs only)")
+    assert has_verified_line("verified: lower case word")
+    assert has_verified_line("VERIFIED: caps")
+    assert has_verified_line("Verified:    spaces before text")
+    assert has_verified_line("Verified:\ttab counts as non-space")
+    assert has_verified_line("Verified:x")
+    assert has_verified_line("body\nVerified: last line")
+    assert has_verified_line("\nVerified: first line after a blank")
+    assert !has_verified_line("Verified:")
+    assert !has_verified_line("Verified: ")
+    assert !has_verified_line("Verified:    ")
+    assert !has_verified_line("Body mentions it was verified: but not on its own line.")
+    assert !has_verified_line("  Verified: indented")
+    assert !has_verified_line("")
+    assert !has_verified_line("Verify: missing the d")
+    assert !has_verified_line("Verified\nno colon")
+}
+
+test "parse commits splits sha and subject on the tab" {
+    let parsed: Vec<Commit> = parse_commits("aaa111\tFirst subject\nbbb222\tSecond subject\n")
+    assert parsed.len() == 2
+    let i: u64 = 0
+    for c in parsed {
+        if i == 0 {
+            assert c.sha == "aaa111"
+            assert c.subject == "First subject"
+        } else {
+            assert c.sha == "bbb222"
+            assert c.subject == "Second subject"
+        }
+        i += 1
+    }
+}
+
+test "parse commits handles no final newline, empty input and a missing tab" {
+    assert parse_commits("").len() == 0
+    let parsed: Vec<Commit> = parse_commits("ccc333\tNo newline at end")
+    assert parsed.len() == 1
+    let sha: str = ""
+    for c in parsed { sha = c.sha.clone() }
+    assert sha == "ccc333"
+
+    let bare: Vec<Commit> = parse_commits("ddd444\n")
+    assert bare.len() == 1
+    let got_sha: str = ""
+    let got_subject: str = "x"
+    for c in bare {
+        got_sha = c.sha.clone()
+        got_subject = c.subject.clone()
+    }
+    assert got_sha == "ddd444"
+    assert got_subject == ""
+}

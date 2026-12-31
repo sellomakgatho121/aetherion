@@ -6,13 +6,16 @@ stay as they are until ported one at a time.
 
 ## Layout
 
-- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes"]`, `toolchain: "0.0.28"`).
+- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified"]`, `toolchain: "0.0.28"`).
 - `changelog/`: the full port of `tools/changelog.py` (`check`, `show`, `release`, `page`, same output and exit
   codes). `changelog.blood` is the program, `changelog_tests.blood` its tests.
 - `version_code/`: the port of `tools/version-code.sh` (`a.b.c` -> Android versionCode, same output and exit codes).
   `main.blood` is the program, `version_code_tests.blood` its tests.
 - `ci_changes/`: the port of `tools/ci-changes.sh` (changed paths on stdin -> `web=`, `contract=`, `patches=` lines,
   same output and exit codes). `main.blood` is the program, `ci_changes_tests.blood` its tests.
+- `check_verified/`: the port of `tools/check-verified.sh` (commits in a git range whose message has no `Verified:` line,
+  `--enforce` exits 1; same output and exit codes). `main.blood` is the program, `check_verified_tests.blood` its tests.
+  It reads `HM_REPO_DIR` when set and the current directory otherwise.
 
 ## Commands (run from `tools/blood`)
 
@@ -22,6 +25,7 @@ stay as they are until ported one at a time.
     blood build changelog -o build/changelog
     blood build version_code -o build/version_code
     blood build ci_changes -o build/ci_changes
+    blood build check_verified -o build/check_verified
 
 Always pass `-o` when building a binary: without it, Blood names the output after the package in the workspace root,
 which is the package folder (on Windows it adds `.exe`, which is why it happens to work there).
@@ -42,6 +46,9 @@ refuses). Use the default native engine.
   `set -u` prints an unbound-variable error, the Blood port prints the invalid-format message; both exit 1).
 - `tools/test_ci_changes_parity.py`: builds `ci_changes` and feeds it the same stdin bytes as `tools/ci-changes.sh`,
   comparing exit status, stdout and stderr (including lines without a trailing newline, which bash `read` ignores).
+- `tools/test_check_verified_parity.py`: builds `check_verified` and a temp git repository (stamped, unstamped,
+  empty-stamp, indented, inline-mention, tab and merge commits) and compares exit status, stdout and stderr with
+  `tools/check-verified.sh` for report and `--enforce` runs over several ranges. Needs `git`.
 
 `tools/check.sh blood` and CI's `blood` job run the Blood checks, builds and all parity tests. On Windows the parity
 tests need a real bash (Git Bash; set `BASH` if it is not found), while `blood check`, `blood lint` and `blood test`

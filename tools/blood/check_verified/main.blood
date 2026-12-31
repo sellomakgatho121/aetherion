@@ -1,0 +1,176 @@
+namespace check_verified
+
+// Port of tools/check-verified.sh: which commits say how they were verified: a Verified: line in the message naming
+// what was run or looked at (Verified: tools/check.sh web; opened the sheet in the browser; no phone), or
+// Verified: none with the reason. Merge commits are not looked at.
+//   check_verified [RANGE]            lists the commits without one (default origin/main..HEAD); exit 0
+//   check_verified --enforce [RANGE]  the same, exit 1 when a commit has none
+// The original starts in the checkout the script lives in (HM_REPO_DIR overrides it); the port uses HM_REPO_DIR when
+// set, else the current directory.
+
+const DEFAULT_RANGE: str = "origin/main..HEAD"
+
+pub struct Commit {
+    sha: str
+    subject: str
+}
+
+pub struct Report {
+    total: u64
+    missing: Vec<Commit>
+}
+
+fn ascii_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+/// Whether the bytes [start, end) begin with "Verified:" (any case), then any spaces, then a non-space character,
+/// the way grep -qiE '^Verified: *[^ ]' reads a line.
+fn line_is_verified(b: [u8], start: u64, end: u64) -> bool {
+    let word: [u8] = "verified:"
+    if end - start < 9 { return false }
+    let i: u64 = 0
+    while i < 9 {
+        if ascii_lower(b[start + i]) != word[i] { return false }
+        i += 1
+    }
+    let j: u64 = start + 9
+    while j < end && b[j] == ' ' { j += 1 }
+    j < end && b[j] != ' '
+}
+
+/// Whether any line of the commit message carries a "Verified:" stamp.
+pub fn has_verified_line(msg: str) -> bool {
+    let b: [u8] = msg
+    let n: u64 = b.len()
+    let start: u64 = 0
+    loop {
+        let end: u64 = start
+        while end < n && b[end] != '\n' { end += 1 }
+        if line_is_verified(b, start, end) { return true }
+        if end >= n { return false }
+        start = end + 1
+    }
+}
+
+/// Parses git log --format=%H%x09%s: one commit per line, sha and subject separated by a tab.
+pub fn parse_commits(log_output: str) -> Vec<Commit> {
+    let out: Vec<Commit> = Vec.new()
+    let b: [u8] = log_output
+    let n: u64 = b.len()
+    let start: u64 = 0
+    while start < n {
+        let end: u64 = start
+        while end < n && b[end] != '\n' { end += 1 }
+        if end > start {
+            let tab: u64 = start
+            while tab < end && b[tab] != '\t' { tab += 1 }
+            if tab < end {
+                out.push(Commit {
+                    sha: log_output[start..tab].clone()
+                    subject: log_output[tab + 1..end].clone()
+                })
+            } else {
+                out.push(Commit { sha: log_output[start..end].clone(), subject: "" })
+            }
+        }
+        start = end + 1
+    }
+    out
+}
+
+fn list_args(range: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("log")
+    v.push("--no-merges")
+    v.push("--format=%H%x09%s")
+    v.push(range.clone())
+    v
+}
+
+fn body_args(sha: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("log")
+    v.push("-1")
+    v.push("--format=%B")
+    v.push(sha.clone())
+    v
+}
+
+fn git_output(root: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, root)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Null
+    let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+    out.stdout
+}
+
+/// Commits in range (merge commits skipped) and the ones whose message has no "Verified:" line.
+pub fn evaluate(root: str, range: str) -> Report needs { std.sys.Process } fails { std.sys.IoError } {
+    let log: str = git_output(root, list_args(range))?
+    let commits: Vec<Commit> = parse_commits(log)
+    let missing: Vec<Commit> = Vec.new()
+    let total: u64 = 0
+    for c in commits {
+        total += 1
+        let body: str = git_output(root, body_args(c.sha))?
+        if !has_verified_line(body) {
+            missing.push(c.clone())
+        }
+    }
+    Report { total, missing }
+}
+
+fn out_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+/// Runs the check against root; returns the process exit code.
+pub fn run_cli(args: Vec<str>, root: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let enforce: bool = false
+    let idx: u64 = 0
+    if args.len() > 0 && args[0] == "--enforce" {
+        enforce = true
+        idx = 1
+    }
+    let range: str = if idx < args.len() { args[idx].clone() } else { DEFAULT_RANGE }
+    let report: Report = evaluate(root, range)?
+    let total: u64 = report.total
+    let missing_count: u64 = 0
+    for c in report.missing {
+        missing_count += 1
+        let sha9: str = if c.sha.len() > 9 { c.sha[0..9].clone() } else { c.sha.clone() }
+        out_line("  $sha9 ${c.subject}")?
+    }
+    if missing_count > 0 {
+        out_line("check-verified: $missing_count of $total commit(s) don't say how they were verified. Add a line to the message:")?
+        out_line("  Verified: what you ran and looked at, and what you could not (or: Verified: none, with the reason)")?
+        if enforce { return 1 }
+        return 0
+    }
+    out_line("check-verified: all $total commit(s) say how they were verified.")?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let argv: Vec<str> = std.os.args()
+    let dir_env: Option<str> = std.sys.Env.var("HM_REPO_DIR")
+    let root: str = match dir_env {
+        .Some(d) => if d.is_empty() { "." } else { d },
+        .None => ".",
+    }
+    try {
+        run_cli(argv, root)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("check-verified: I/O error")
+            1
+        }
+    }
+}

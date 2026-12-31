@@ -193,7 +193,7 @@ jobs:
       - run: python3 tools/test_google_workspace.py
       - run: node --test relay/report/worker.test.js
 
-  # The Blood tools in tools/blood/ (changelog, version-code and ci-changes ports): the release archive is
+  # The Blood tools in tools/blood/ (changelog, version-code, ci-changes and check-verified ports): the release archive is
   # pinned by version and SHA-256 from its SHA256SUMS.txt; the runner's Clang builds the native test and the
   # tool binaries (each parity test builds its own binary too).
   blood:
@@ -222,11 +222,14 @@ jobs:
         working-directory: tools/blood
       - run: blood build ci_changes -o build/ci_changes
         working-directory: tools/blood
+      - run: blood build check_verified -o build/check_verified
+        working-directory: tools/blood
       - run: blood test
         working-directory: tools/blood
       - run: python3 tools/test_changelog_parity.py
       - run: python3 tools/test_version_code_parity.py
       - run: python3 tools/test_ci_changes_parity.py
+      - run: python3 tools/test_check_verified_parity.py
 
   # Required by the main ruleset; a job skipped by its `if` counts as passed there.
   hermes-patches:
