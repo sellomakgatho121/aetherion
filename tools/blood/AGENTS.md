@@ -6,7 +6,7 @@ stay as they are until ported one at a time.
 
 ## Layout
 
-- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified"]`, `toolchain: "0.0.28"`).
+- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution"]`, `toolchain: "0.0.28"`).
 - `changelog/`: the full port of `tools/changelog.py` (`check`, `show`, `release`, `page`, same output and exit
   codes). `changelog.blood` is the program, `changelog_tests.blood` its tests.
 - `version_code/`: the port of `tools/version-code.sh` (`a.b.c` -> Android versionCode, same output and exit codes).
@@ -16,6 +16,10 @@ stay as they are until ported one at a time.
 - `check_verified/`: the port of `tools/check-verified.sh` (commits in a git range whose message has no `Verified:` line,
   `--enforce` exits 1; same output and exit codes). `main.blood` is the program, `check_verified_tests.blood` its tests.
   It reads `HM_REPO_DIR` when set and the current directory otherwise.
+- `check_attribution/`: the port of `tools/check-attribution.sh` (commits in a git range or records on `--stdin` that
+  credit an AI tool in the author, the committer or a message line; same output and exit codes). `main.blood` is the
+  program, `check_attribution_tests.blood` its tests. It runs in the current directory (the original starts in the
+  checkout the script lives in); message text goes through the same `printf %b` escapes (`expand_b`).
 
 ## Commands (run from `tools/blood`)
 
@@ -26,6 +30,7 @@ stay as they are until ported one at a time.
     blood build version_code -o build/version_code
     blood build ci_changes -o build/ci_changes
     blood build check_verified -o build/check_verified
+    blood build check_attribution -o build/check_attribution
 
 Always pass `-o` when building a binary: without it, Blood names the output after the package in the workspace root,
 which is the package folder (on Windows it adds `.exe`, which is why it happens to work there).
@@ -49,6 +54,11 @@ refuses). Use the default native engine.
 - `tools/test_check_verified_parity.py`: builds `check_verified` and a temp git repository (stamped, unstamped,
   empty-stamp, indented, inline-mention, tab and merge commits) and compares exit status, stdout and stderr with
   `tools/check-verified.sh` for report and `--enforce` runs over several ranges. Needs `git`.
+- `tools/test_check_attribution_parity.py`: builds `check_attribution`, copies the original script into a temp git
+  repository's `tools/` (the script starts in `$(dirname "$0")/..`) and compares exit status, stdout and stderr with
+  git ranges (including invalid and empty ones) and `--stdin` records covering author, committer and message credits,
+  `printf %b` escapes, control bytes, tabs, Unicode and a merge. One documented difference: bash warns on stderr when
+  `printf %b` sees `\x` without a hex digit; the port stays quiet. Needs `git` and `bash`.
 
 `tools/check.sh blood` and CI's `blood` job run the Blood checks, builds and all parity tests. On Windows the parity
 tests need a real bash (Git Bash; set `BASH` if it is not found), while `blood check`, `blood lint` and `blood test`

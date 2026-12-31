@@ -1,0 +1,5 @@
+Package {
+    name: "check_attribution"
+    version: "0.1.0"
+    entry: "check_attribution.main"
+}

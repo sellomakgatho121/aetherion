@@ -1,4 +1,4 @@
 Workspace {
-    members: ["changelog", "version_code", "ci_changes", "check_verified"]
+    members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution"]
     toolchain: "0.0.28"
 }
