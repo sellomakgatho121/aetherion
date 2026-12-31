@@ -6,7 +6,7 @@ stay as they are until ported one at a time.
 
 ## Layout
 
-- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution", "hermes_patches", "stats", "release_gate"]`, `toolchain: "0.0.28"`).
+- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution", "hermes_patches", "stats", "release_gate", "device_lock"]`, `toolchain: "0.0.28"`).
 - `changelog/`: the full port of `tools/changelog.py` (`check`, `show`, `release`, `page`, same output and exit
   codes). `changelog.blood` is the program, `changelog_tests.blood` its tests.
 - `version_code/`: the port of `tools/version-code.sh` (`a.b.c` -> Android versionCode, same output and exit codes).
@@ -29,6 +29,7 @@ stay as they are until ported one at a time.
   whatever the script path was.
 - `stats/`: the port of `tools/stats.sh` (a read-only `gh api` snapshot line: APK download total, 14-day clones/views, stars and forks; `--append DIR` updates `DIR/stats.csv` and merges `DIR/traffic-daily.csv` by date; `HM_REPO` overrides the repo; same output, exit codes and files). `main.blood` is the program, `stats_tests.blood` its tests. Documented differences: a missing `--append DIR` prints the plain usage line instead of bash's `${2:?}` error (both exit 1); a missing `gh` is one error line with exit 1 (bash's exit 127).
 - `release_gate/`: the port of `tools/release-gate.sh` (the check `release.yml`'s gate job runs before building: the tagged commit `GITHUB_SHA` must be on `main` and the CI workflow must have passed on it, waiting up to `HM_GATE_WAIT`/`HM_GATE_START` seconds and polling every `HM_GATE_POLL`; same output and exit codes). `main.blood` is the program, `release_gate_tests.blood` its tests. Documented differences: a missing `GITHUB_REPOSITORY` or `GITHUB_SHA` prints `release-gate: <name> is not set` instead of bash's `${VAR:?}` error (both exit 1); numeric settings that are not numbers count as 0 (bash's `[` reports an integer-expression error); a missing `gh` is treated as a failed call (same exit 1 and reason, without bash's command-not-found line).
+- `device_lock/`: the port of `tools/device-lock.sh` (one session at a time per phone or emulator: `hold`, `release`, `run`, `status` with self-expiring directory locks under `HM_DEVICE_LOCKS`, default `~/.cache/hermes-mobile/device-locks`; same output and exit codes, including 75 when busy). `main.blood` is the program, `device_lock_tests.blood` its tests. Documented differences: an empty SERIAL or WHO prints `device-lock: <NAME> must not be empty` instead of bash's `${1:?}` error (both exit 1); an invalid octal MINUTES prints `device-lock: invalid octal MINUTES` instead of bash's value-too-great-for-base error (both exit 1); an oversized MINUTES omits bash's integer-expected stderr line (both exit 2); a missing `run` command omits bash's command-not-found line (both exit 127).
 
 ## Commands (run from `tools/blood`)
 
@@ -43,6 +44,7 @@ stay as they are until ported one at a time.
     blood build hermes_patches -o build/hermes_patches
     blood build stats -o build/stats
     blood build release_gate -o build/release_gate
+    blood build device_lock -o build/device_lock
 
 Always pass `-o` when building a binary: without it, Blood names the output after the package in the workspace root,
 which is the package folder (on Windows it adds `.exe`, which is why it happens to work there).
@@ -88,6 +90,7 @@ refuses). Use the default native engine.
   status, stdout, stderr, the logged `gh` calls and the runs call count with `tools/release-gate.sh` over fixed
   answers, waits (`HM_GATE_POLL=1` sleeps a second), empty or unset settings, extra arguments and missing
   `GITHUB_REPOSITORY`/`GITHUB_SHA`. The documented differences above are not compared. Needs `bash`.
+- `tools/test_device_lock_parity.py`: builds `device_lock` and runs it beside `tools/device-lock.sh` against seeded lock folders (exit status, stdout, stderr, `run`'s marker file and the resulting owner files; epochs are compared within a small wall-clock window). Covers status, hold, release, `run`, usage errors and empty SERIAL/WHO. The documented differences above are not compared verbatim. Needs `bash`.
 
 `tools/check.sh blood` and CI's `blood` job run the Blood checks, builds and all parity tests. On Windows the parity
 tests need a real bash (Git Bash; set `BASH` if it is not found), while `blood check`, `blood lint` and `blood test`

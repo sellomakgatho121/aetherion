@@ -232,6 +232,8 @@ jobs:
         working-directory: tools/blood
       - run: blood build release_gate -o build/release_gate
         working-directory: tools/blood
+      - run: blood build device_lock -o build/device_lock
+        working-directory: tools/blood
       - run: blood test
         working-directory: tools/blood
       - run: python3 tools/test_changelog_parity.py
@@ -242,6 +244,7 @@ jobs:
       - run: python3 tools/test_hermes_patches_parity.py
       - run: python3 tools/test_stats_parity.py
       - run: python3 tools/test_release_gate_parity.py
+      - run: python3 tools/test_device_lock_parity.py
 
   # Required by the main ruleset; a job skipped by its `if` counts as passed there.
   hermes-patches:

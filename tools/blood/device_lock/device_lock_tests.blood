@@ -1,0 +1,92 @@
+namespace device_lock
+
+fn minutes_text(s: str) -> str {
+    match parse_minutes(s) {
+        Minutes.Ok { value } => "ok ${value}",
+        Minutes.NotNumber => "not a number",
+        Minutes.OutOfRange => "out of range",
+        Minutes.BadOctal => "bad octal",
+    }
+}
+
+test "parse minutes follows the bash checks" {
+    assert minutes_text("30") == "ok 30"
+    assert minutes_text("1") == "ok 1"
+    assert minutes_text("240") == "ok 240"
+    assert minutes_text("0240") == "ok 160"
+    assert minutes_text("010") == "ok 8"
+    assert minutes_text("08") == "bad octal"
+    assert minutes_text("09") == "bad octal"
+    assert minutes_text("000") == "out of range"
+    assert minutes_text("0") == "out of range"
+    assert minutes_text("241") == "out of range"
+    assert minutes_text("99999999999999999999") == "out of range"
+    assert minutes_text("") == "not a number"
+    assert minutes_text("abc") == "not a number"
+    assert minutes_text("12x") == "not a number"
+    assert minutes_text("-1") == "not a number"
+    assert minutes_text("+1") == "not a number"
+    assert minutes_text(" 1") == "not a number"
+}
+
+test "serial names keep safe bytes and map the rest" {
+    assert name("emulator-5554") == "emulator-5554"
+    assert name("192.168.1.5:5555") == "192.168.1.5_5555"
+    assert name("abc_DEF.9-0") == "abc_DEF.9-0"
+    assert name("a/b c") == "a_b_c"
+    assert name("") == ""
+    assert name("127.0.0.1:5555") == "127.0.0.1_5555"
+}
+
+test "time is two digit hour and minute" {
+    assert format_hm(0, 0) == "00:00"
+    assert format_hm(5, 7) == "05:07"
+    assert format_hm(9, 30) == "09:30"
+    assert format_hm(10, 0) == "10:00"
+    assert format_hm(23, 59) == "23:59"
+    assert format_hm(12, 34) == "12:34"
+}
+
+test "owner fields are read like sed prints them" {
+    let owner: str = "who=A\nuntil=12345\n"
+    assert field_text(owner, "who") == "A"
+    assert field_text(owner, "until") == "12345"
+    assert field_text(owner, "missing") == ""
+    assert field_text("", "who") == ""
+    assert field_text("who=A", "who") == "A"
+    assert field_text("whom=A\nwho=B\nwho=C\n", "who") == "B\nC"
+    assert field_text("xwho=A\n", "who") == ""
+}
+
+test "expired locks follow the until field" {
+    assert expired_at("", 100)
+    assert expired_at("99", 100)
+    assert expired_at("100", 100)
+    assert !expired_at("101", 100)
+    assert !expired_at("abc", 100)
+    assert expired_at("0", 100)
+    assert expired_at("-5", 100)
+}
+
+test "epoch parsing takes plain integers" {
+    match parse_epoch("1798688358") {
+        Option.Some { value } => assert value == 1798688358,
+        Option.None => assert false,
+    }
+    match parse_epoch("-5") {
+        Option.Some { value } => assert value == -5,
+        Option.None => assert false,
+    }
+    match parse_epoch("12x") {
+        Option.Some { .. } => assert false,
+        Option.None => assert true,
+    }
+    match parse_epoch("") {
+        Option.Some { .. } => assert false,
+        Option.None => assert true,
+    }
+    match parse_epoch("-") {
+        Option.Some { .. } => assert false,
+        Option.None => assert true,
+    }
+}

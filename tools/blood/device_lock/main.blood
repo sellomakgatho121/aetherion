@@ -1,0 +1,420 @@
+namespace device_lock
+
+// Port of tools/device-lock.sh: one session at a time per phone or emulator. A lock is a directory under
+// HM_DEVICE_LOCKS (default ~/.cache/hermes-mobile/device-locks) holding who has it and until when (epoch seconds);
+// it expires by itself so a session that died never blocks the device for long.
+//   device_lock hold SERIAL WHO [MINUTES]   take or extend the lock (default 30, at most 240); exit 75 when busy
+//   device_lock release SERIAL WHO          give it back (only the holder can)
+//   device_lock run SERIAL WHO CMD...       hold, run CMD, release, even when CMD fails; CMD's exit code
+//   device_lock status                      every lock that is held now
+// Differences from the script: an empty SERIAL or WHO prints `device-lock: SERIAL must not be empty` (or WHO) on
+// stderr instead of bash's `${1:?SERIAL}` error (same exit 1); a command that cannot be started counts as exit 127
+// without bash's "command not found" line; an unexpected I/O error prints `device-lock: I/O error` and exits 1.
+
+const USAGE: str = "Usage:\n  tools/device-lock.sh hold SERIAL WHO [MINUTES]   take or extend the lock (default 30 min, at most 240); exit 75 if\n                                                   someone else holds it, and say who and until when\n  tools/device-lock.sh release SERIAL WHO          give it back (only the holder can)\n  tools/device-lock.sh run SERIAL WHO CMD...       hold, run CMD, release, even when CMD fails; CMD's exit code\n  tools/device-lock.sh status                      every lock that is held now\nSERIAL is what `adb devices` prints (emulator-5554, 192.168.1.5:5555…); WHO names the session, for example its branch.\nLocks live in $$HM_DEVICE_LOCKS (default ~/.cache/hermes-mobile/device-locks), outside every worktree.\n"
+
+const BUSY: u8 = 75
+
+@derive(Copy)
+pub enum Minutes {
+    Ok { value: i64 },
+    NotNumber,
+    OutOfRange,
+    BadOctal,
+}
+
+/// What `hold`'s MINUTES must be: non-empty ASCII digits from 1 to 240. Bash's arithmetic reads a leading-zero
+/// value as octal, so that is what the expiry uses here too.
+pub fn parse_minutes(s: str) -> Minutes {
+    let b: [u8] = s
+    if b.len() == 0 { return Minutes.NotNumber }
+    let value: i64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c < '0' || c > '9' { return Minutes.NotNumber }
+        let base: i64 = if b[0] == '0' { 8 } else { 10 }
+        if base == 8 && (c == '8' || c == '9') { return Minutes.BadOctal }
+        if value <= 100_000 { value = value * base + (c - '0').to_i64() }
+        i += 1
+    }
+    if value < 1 || value > 240 { return Minutes.OutOfRange }
+    Minutes.Ok { value: value }
+}
+
+/// A serial becomes one safe directory name: every byte outside A-Z a-z 0-9 . _ - becomes `_`.
+pub fn name(serial: str) -> str {
+    let b: [u8] = serial
+    let out: str = ""
+    let i: u64 = 0
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c >= 'A' && c <= 'Z' {
+            out.push_byte(c)
+        } else if c >= 'a' && c <= 'z' {
+            out.push_byte(c)
+        } else if c >= '0' && c <= '9' {
+            out.push_byte(c)
+        } else if c == '.' || c == '_' || c == '-' {
+            out.push_byte(c)
+        } else {
+            out.push("_")
+        }
+        i += 1
+    }
+    out
+}
+
+/// HH:MM as `date +%H:%M` prints it.
+pub fn format_hm(hour: u8, minute: u8) -> str {
+    let out: str = ""
+    if hour < 10 { out.push("0") }
+    out.push("${hour}")
+    out.push(":")
+    if minute < 10 { out.push("0") }
+    out.push("${minute}")
+    out
+}
+
+/// The value of `key=` lines of an owner file, joined the way sed prints them and command substitution trims them.
+pub fn field_text(text: str, key: str) -> str {
+    let out: str = ""
+    let prefix: str = key.clone()
+    prefix.push("=")
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let start: u64 = 0
+    while start < n {
+        let end: u64 = start
+        while end < n && b[end] != '\n' { end += 1 }
+        let line: str = text[start..end].clone()
+        if line.starts_with(prefix) {
+            if !out.is_empty() { out.push("\n") }
+            out.push(line[prefix.len()..].clone())
+        }
+        if end < n { start = end + 1 } else { start = n }
+    }
+    out
+}
+
+pub fn parse_epoch(s: str) -> Option<i64> {
+    let b: [u8] = s
+    if b.len() == 0 { return Option.None }
+    let i: u64 = 0
+    let neg: bool = false
+    if b[0] == '-' {
+        neg = true
+        i = 1
+    }
+    if i >= b.len() { return Option.None }
+    let value: i64 = 0
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c < '0' || c > '9' { return Option.None }
+        value = value * 10 + (c - '0').to_i64()
+        i += 1
+    }
+    Option.Some { value: if neg { -value } else { value } }
+}
+
+/// An empty or missing `until` is expired; a numeric one is expired when `until <= now`; anything else is not.
+pub fn expired_at(until_text: str, now: i64) -> bool {
+    if until_text.is_empty() { return true }
+    match parse_epoch(until_text) {
+        Option.Some { value } => value <= now,
+        Option.None => false,
+    }
+}
+
+fn lock_root() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HM_DEVICE_LOCKS") {
+        .Some(v) => if v.is_empty() { default_lock_root() } else { v },
+        .None => default_lock_root(),
+    }
+}
+
+fn default_lock_root() -> str needs { std.sys.Env } {
+    let home: str = match std.sys.Env.var("HOME") {
+        .Some(v) => v,
+        .None => "",
+    }
+    "${home}/.cache/hermes-mobile/device-locks"
+}
+
+fn now_seconds() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000
+}
+
+fn format_epoch(seconds: i64) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: seconds * 1_000_000_000 }
+    let dt: std.time.DateTime = std.time.local(ts)?
+    let hour: u8 = dt.time.hour
+    let minute: u8 = dt.time.minute
+    format_hm(hour, minute)
+}
+
+fn until_text(until: str) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    match parse_epoch(until) {
+        Option.Some { value } => format_epoch(value)?,
+        Option.None => "",
+    }
+}
+
+fn field(dir: str, key: str) -> str needs { std.sys.Fs } {
+    let path: str = "${dir}/owner"
+    let text: str = std.sys.Fs.read_text(path) ?? ""
+    field_text(text, key)
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    match st.kind {
+        .Dir => true,
+        _ => false,
+    }
+}
+
+fn expired(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    expired_at(field(dir, "until"), now_seconds())
+}
+
+fn show_line(name: str, dir: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let who: str = field(dir, "who")
+    let time: str = until_text(field(dir, "until"))?
+    "${name}: ${who} until ${time}"
+}
+
+fn remove_lock_dir(dir: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove_tree(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn write_owner(dir: str, who: str, until_s: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp: str = "${dir}/owner.tmp"
+    let text: str = "who=${who}\nuntil=${until_s}\n"
+    std.sys.write_text(tmp, text)?
+    std.sys.Fs.rename(tmp, "${dir}/owner")?
+}
+
+fn make_dir(dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.create_dir_mode(dir, 511)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn check_identity(serial: str, who: str) -> bool needs { std.sys.Stdio } {
+    if serial.is_empty() {
+        std.sys.Stdio.eprintln("device-lock: SERIAL must not be empty")
+        return false
+    }
+    if who.is_empty() {
+        std.sys.Stdio.eprintln("device-lock: WHO must not be empty")
+        return false
+    }
+    true
+}
+
+pub fn hold(root: str, serial: str, who: str, minutes_arg: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if !check_identity(serial, who) { return 1 }
+    let minutes_text: str = match minutes_arg {
+        .Some(v) => if v.is_empty() { "30" } else { v },
+        .None => "30",
+    }
+    let minutes: i64 = match parse_minutes(minutes_text) {
+        Minutes.Ok { value } => value,
+        Minutes.NotNumber => {
+            std.sys.Stdio.write_out("MINUTES must be a number\n")?
+            return 2
+        }
+        Minutes.OutOfRange => {
+            std.sys.Stdio.write_out("MINUTES must be 1 to 240\n")?
+            return 2
+        }
+        Minutes.BadOctal => {
+            // Bash creates the lock directory before its arithmetic reports the invalid octal.
+            let _ = try {
+                std.sys.Fs.make_dir_all(root)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            let _ = make_dir("${root}/${name(serial)}")
+            std.sys.Stdio.eprintln("device-lock: invalid octal MINUTES")
+            return 1
+        }
+    }
+    let _ = try {
+        std.sys.Fs.make_dir_all(root)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let dir: str = "${root}/${name(serial)}"
+    let attempt: u64 = 0
+    loop {
+        let until_s: i64 = now_seconds() + minutes * 60
+        if make_dir(dir) {
+            write_owner(dir, who, until_s)?
+            let time: str = format_epoch(until_s)?
+            std.sys.Stdio.write_out("device-lock: ${serial} is yours until ${time}\n")?
+            return 0
+        }
+        if field(dir, "who") == who {
+            write_owner(dir, who, until_s)?
+            std.sys.Stdio.write_out("device-lock: ${serial} extended\n")?
+            return 0
+        }
+        if expired(dir) {
+            remove_lock_dir(dir)
+            attempt += 1
+            if attempt < 2 { continue }
+        }
+        break
+    }
+    let time: str = until_text(field(dir, "until"))?
+    let shown: str = "${name(serial)}: ${field(dir, "who")} until ${time}"
+    std.sys.Stdio.write_out("device-lock: ${serial} is busy: ${shown}\n")?
+    BUSY
+}
+
+fn release_impl(root: str, serial: str, who: str, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if !quiet && !check_identity(serial, who) { return 1 }
+    if quiet && (serial.is_empty() || who.is_empty()) { return 1 }
+    let dir: str = "${root}/${name(serial)}"
+    if !is_dir(dir) {
+        if !quiet { std.sys.Stdio.write_out("device-lock: ${serial} was not locked\n")? }
+        return 0
+    }
+    let holder: str = field(dir, "who")
+    if holder != who && !expired(dir) {
+        if !quiet { std.sys.Stdio.write_out("device-lock: ${serial} is held by ${holder}, not ${who}\n")? }
+        return 1
+    }
+    remove_lock_dir(dir)
+    if !quiet { std.sys.Stdio.write_out("device-lock: ${serial} released\n")? }
+    0
+}
+
+pub fn release(root: str, serial: str, who: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    release_impl(root, serial, who, false)?
+}
+
+pub fn status(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(root)?
+    } catch {
+        std.sys.IoError { .. } => Vec.new(),
+    }
+    let names: Vec<str> = Vec.new()
+    for entry in entries {
+        let nm: str = entry.name.clone()
+        if nm.starts_with(".") { continue }
+        if is_dir("${root}/${nm}") { names.push(nm) }
+    }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    let count: u64 = 0
+    for nm in names {
+        let dir: str = "${root}/${nm}"
+        if expired(dir) { continue }
+        std.sys.Stdio.write_out("${show_line(nm, dir)?}\n")?
+        count += 1
+    }
+    if count == 0 {
+        std.sys.Stdio.write_out("device-lock: no device is locked\n")?
+    }
+    0
+}
+
+fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+fn execute(command: Vec<str>) -> u8 needs { std.sys.Process } {
+    if command.len() == 0 { return 0 }
+    let cmd: std.sys.Command = std.sys.command(command[0].clone())
+    let i: u64 = 1
+    while i < command.len() {
+        std.sys.arg(mut cmd, command[i].clone())
+        i += 1
+    }
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions.piped()
+    opts.stdout = std.sys.Stream.Inherit
+    opts.stderr = std.sys.Stream.Inherit
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, opts)?
+        exit_code(child.wait()?)
+    } catch {
+        std.sys.IoError { .. } => 127,
+    }
+}
+
+pub fn run(root: str, serial: str, who: str, command: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let held: u8 = hold(root, serial, who, Option.None)?
+    if held != 0 { return held }
+    let code: u8 = execute(command)
+    let _ = release_impl(root, serial, who, true)?
+    code
+}
+
+fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(USAGE)?
+    2
+}
+
+fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let root: str = lock_root()
+    let cmd: str = if args.len() > 0 { args[0].clone() } else { "" }
+    let count: u64 = if args.len() > 0 { args.len() - 1 } else { 0 }
+    if cmd == "hold" {
+        if count < 2 { return usage()? }
+        let minutes: Option<str> = if count >= 3 { Option.Some { value: args[3].clone() } } else { Option.None }
+        return hold(root, args[1].clone(), args[2].clone(), minutes)?
+    }
+    if cmd == "release" {
+        if count != 2 { return usage()? }
+        return release(root, args[1].clone(), args[2].clone())?
+    }
+    if cmd == "run" {
+        if count < 3 { return usage()? }
+        let command: Vec<str> = Vec.new()
+        let i: u64 = 3
+        while i < args.len() {
+            command.push(args[i].clone())
+            i += 1
+        }
+        return run(root, args[1].clone(), args[2].clone(), command)?
+    }
+    if cmd == "status" { return status(root)? }
+    usage()?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let args: Vec<str> = std.os.args()
+    try {
+        let code: u8 = dispatch(args)?
+        std.sys.Process.exit(code)
+        code
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("device-lock: I/O error")
+            1
+        }
+    }
+}
