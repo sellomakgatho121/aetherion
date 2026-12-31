@@ -228,6 +228,8 @@ jobs:
         working-directory: tools/blood
       - run: blood build hermes_patches -o build/hermes_patches
         working-directory: tools/blood
+      - run: blood build stats -o build/stats
+        working-directory: tools/blood
       - run: blood test
         working-directory: tools/blood
       - run: python3 tools/test_changelog_parity.py
@@ -236,6 +238,7 @@ jobs:
       - run: python3 tools/test_check_verified_parity.py
       - run: python3 tools/test_check_attribution_parity.py
       - run: python3 tools/test_hermes_patches_parity.py
+      - run: python3 tools/test_stats_parity.py
 
   # Required by the main ruleset; a job skipped by its `if` counts as passed there.
   hermes-patches:

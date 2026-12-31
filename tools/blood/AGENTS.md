@@ -6,7 +6,7 @@ stay as they are until ported one at a time.
 
 ## Layout
 
-- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution", "hermes_patches"]`, `toolchain: "0.0.28"`).
+- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution", "hermes_patches", "stats"]`, `toolchain: "0.0.28"`).
 - `changelog/`: the full port of `tools/changelog.py` (`check`, `show`, `release`, `page`, same output and exit
   codes). `changelog.blood` is the program, `changelog_tests.blood` its tests.
 - `version_code/`: the port of `tools/version-code.sh` (`a.b.c` -> Android versionCode, same output and exit codes).
@@ -27,6 +27,7 @@ stay as they are until ported one at a time.
   prints one error line instead of bash's `cd` error (both exit 1); an empty patch dir is an empty list (bash keeps the
   literal glob and reports `conflict *.patch` with sed's read error); the usage line names `hermes-patches.sh`
   whatever the script path was.
+- `stats/`: the port of `tools/stats.sh` (a read-only `gh api` snapshot line: APK download total, 14-day clones/views, stars and forks; `--append DIR` updates `DIR/stats.csv` and merges `DIR/traffic-daily.csv` by date; `HM_REPO` overrides the repo; same output, exit codes and files). `main.blood` is the program, `stats_tests.blood` its tests. Documented differences: a missing `--append DIR` prints the plain usage line instead of bash's `${2:?}` error (both exit 1); a missing `gh` is one error line with exit 1 (bash's exit 127).
 
 ## Commands (run from `tools/blood`)
 
@@ -39,6 +40,7 @@ stay as they are until ported one at a time.
     blood build check_verified -o build/check_verified
     blood build check_attribution -o build/check_attribution
     blood build hermes_patches -o build/hermes_patches
+    blood build stats -o build/stats
 
 Always pass `-o` when building a binary: without it, Blood names the output after the package in the workspace root,
 which is the package folder (on Windows it adds `.exe`, which is why it happens to work there).
@@ -74,6 +76,11 @@ refuses). Use the default native engine.
   and an unknown command, with the default and an explicit patch dir. The script is copied into a `phone/` folder in
   the temp repository so its script-relative default patch dir equals the port's current-directory default. The
   documented differences above are not compared. Needs `git` and `bash`.
+- `tools/test_stats_parity.py`: builds `stats` and a fake `gh` (a temp Blood program on PATH reading `FAKE_GH_*` answers
+  and failures and logging its calls), then compares exit status, stdout, stderr, the files under the `--append`
+  directory and the logged `gh` calls with `tools/stats.sh` over usage errors, read-only snapshots, fresh and empty
+  stores, same-day replacement, traffic merges and failing `gh` calls. The documented differences above are not
+  compared. Needs `bash`.
 
 `tools/check.sh blood` and CI's `blood` job run the Blood checks, builds and all parity tests. On Windows the parity
 tests need a real bash (Git Bash; set `BASH` if it is not found), while `blood check`, `blood lint` and `blood test`

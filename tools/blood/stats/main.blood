@@ -1,0 +1,313 @@
+namespace stats
+
+// Port of tools/stats.sh: a read-only `gh api` snapshot of the repo as one CSV line
+// (date,apk_downloads_total,clones_14d,clones_unique_14d,views_14d,views_unique_14d,stars,forks).
+// With --append DIR it also keeps DIR/stats.csv (header once; a same-day re-run replaces its line) and merges
+// GitHub's per-day clones and views (the last 14 days) into DIR/traffic-daily.csv, one row per date, a date seen
+// again replaced by the newer numbers. HM_REPO overrides the repo.
+//   stats [--append DIR]
+// Differences from the script: a missing --append DIR argument prints the plain usage line instead of bash's
+// `${2:?}` error text (same exit 1); a missing gh is reported as one error line with exit 1 (bash's exit is 127).
+
+const USAGE: str = "usage: tools/stats.sh [--append DIR]"
+const DEFAULT_REPO: str = "omarqaterge/hermes-mobile-app"
+const HEADER_STATS: str = "date,apk_downloads_total,clones_14d,clones_unique_14d,views_14d,views_unique_14d,stars,forks"
+const HEADER_DAILY: str = "date,clones,clones_unique,views,views_unique"
+const JQ_DOWNLOADS: str = ".[].assets[].download_count"
+const JQ_REPO: str = "\"\\(.stargazers_count),\\(.forks_count)\""
+const JQ_COUNTS: str = "\"\\(.count),\\(.uniques)\""
+const JQ_CLONES_DAILY: str = ".clones[] | \"C \\(.timestamp[0:10]) \\(.count) \\(.uniques)\""
+const JQ_VIEWS_DAILY: str = ".views[] | \"V \\(.timestamp[0:10]) \\(.count) \\(.uniques)\""
+
+pub enum Mode {
+    Normal,
+    Append { dir: str },
+    Bad { code: u8 },
+}
+
+fn ascii_space(c: u8) -> bool {
+    c == ' ' || c == '\t'
+}
+
+/// awk's numeric conversion of a field: the leading integer, or 0 when there is none.
+pub fn parse_count(s: str) -> i64 {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n && ascii_space(b[i]) { i += 1 }
+    let neg: bool = false
+    if i < n && (b[i] == '-' || b[i] == '+') {
+        if b[i] == '-' { neg = true }
+        i += 1
+    }
+    let value: i64 = 0
+    while i < n && b[i] >= '0' && b[i] <= '9' {
+        value = value * 10 + (b[i] - '0').to_i64()
+        i += 1
+    }
+    if neg { -value } else { value }
+}
+
+/// Splits text into lines; a trailing newline does not make an extra empty line.
+pub fn split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let start: u64 = 0
+    while start < n {
+        let end: u64 = start
+        while end < n && b[end] != '\n' { end += 1 }
+        out.push(text[start..end].clone())
+        if end < n { start = end + 1 } else { start = n }
+    }
+    out
+}
+
+fn split_comma(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let b: [u8] = line
+    let n: u64 = b.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if b[i] == ',' {
+            out.push(line[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(line[start..n].clone())
+    out
+}
+
+/// Splits on runs of spaces and tabs, dropping leading and trailing runs (awk's split with " ").
+fn split_ws(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let b: [u8] = line
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && ascii_space(b[i]) { i += 1 }
+        let start: u64 = i
+        while i < n && !ascii_space(b[i]) { i += 1 }
+        if i > start { out.push(line[start..i].clone()) }
+    }
+    out
+}
+
+/// A command substitution strips every trailing newline.
+pub fn chomp_newlines(s: str) -> str {
+    let b: [u8] = s
+    let end: u64 = b.len()
+    while end > 0 && b[end - 1] == '\n' { end -= 1 }
+    s[0..end].clone()
+}
+
+/// Sums the count on every line (awk '{s+=$1} END {print s+0}').
+pub fn sum_downloads(text: str) -> i64 {
+    let total: i64 = 0
+    let lines: Vec<str> = split_lines(text)
+    for line in lines {
+        total += parse_count(line)
+    }
+    total
+}
+
+struct DayRow {
+    date: str
+    clones: i64
+    clones_unique: i64
+    views: i64
+    views_unique: i64
+}
+
+fn ensure_row(mut rows: Vec<DayRow>, date: str) -> u64 {
+    let i: u64 = 0
+    while i < rows.len() {
+        if rows[i].date == date { return i }
+        i += 1
+    }
+    rows.push(DayRow { date: date.clone(), clones: 0, clones_unique: 0, views: 0, views_unique: 0 })
+    rows.len() - 1
+}
+
+/// Merges the old traffic-daily.csv text and the new "C date count uniques" / "V ..." lines by date, sorted.
+pub fn merge_rows(old_text: str, new_text: str) -> Vec<DayRow> {
+    let rows: Vec<DayRow> = Vec.new()
+    let old_lines: Vec<str> = split_lines(old_text)
+    for line in old_lines {
+        let f: Vec<str> = split_comma(line)
+        let date: str = f[0].clone()
+        if date == "date" { continue }
+        let idx: u64 = ensure_row(mut rows, date)
+        rows[idx].clones = if f.len() > 1 { parse_count(f[1]) } else { 0 }
+        rows[idx].clones_unique = if f.len() > 2 { parse_count(f[2]) } else { 0 }
+        rows[idx].views = if f.len() > 3 { parse_count(f[3]) } else { 0 }
+        rows[idx].views_unique = if f.len() > 4 { parse_count(f[4]) } else { 0 }
+    }
+    let new_lines: Vec<str> = split_lines(new_text)
+    for line in new_lines {
+        let f: Vec<str> = split_ws(line)
+        if f.len() == 0 { continue }
+        let kind: str = f[0].clone()
+        if kind != "C" && kind != "V" { continue }
+        let date: str = if f.len() > 1 { f[1].clone() } else { "" }
+        let count: i64 = if f.len() > 2 { parse_count(f[2]) } else { 0 }
+        let uniques: i64 = if f.len() > 3 { parse_count(f[3]) } else { 0 }
+        let idx: u64 = ensure_row(mut rows, date)
+        if kind == "C" {
+            rows[idx].clones = count
+            rows[idx].clones_unique = uniques
+        } else {
+            rows[idx].views = count
+            rows[idx].views_unique = uniques
+        }
+    }
+    rows.sort_by { a, b => std.text.cmp(a.date, b.date) }
+    rows
+}
+
+/// The whole traffic-daily.csv contents: header plus one sorted row per date.
+pub fn daily_content(old_text: str, new_text: str) -> str {
+    let rows: Vec<DayRow> = merge_rows(old_text, new_text)
+    let out: str = ""
+    out.push(HEADER_DAILY)
+    out.push("\n")
+    for row in rows {
+        out.push("${row.date},${row.clones},${row.clones_unique},${row.views},${row.views_unique}\n")
+    }
+    out
+}
+
+/// The whole stats.csv contents: header when the file was missing or empty, every line but today's, then today's.
+pub fn stats_content(existing: str, had_content: bool, today: str, line: str) -> str {
+    let out: str = ""
+    if !had_content {
+        out.push(HEADER_STATS)
+        out.push("\n")
+    }
+    let prefix: str = "${today},"
+    let lines: Vec<str> = split_lines(existing)
+    for l in lines {
+        if !l.starts_with(prefix) {
+            out.push(l)
+            out.push("\n")
+        }
+    }
+    out.push(line)
+    out.push("\n")
+    out
+}
+
+pub fn parse_args(args: Vec<str>) -> Mode {
+    let first: str = if args.len() > 0 { args[0].clone() } else { "" }
+    if first == "" { return Mode.Normal }
+    if first == "--append" {
+        if args.len() < 2 || args[1].is_empty() { return Mode.Bad { code: 1 } }
+        return Mode.Append { dir: args[1].clone() }
+    }
+    Mode.Bad { code: 2 }
+}
+
+struct GhResult {
+    code: u8
+    text: str
+}
+
+fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { .. } => 1,
+        .Unknown => 1,
+    }
+}
+
+fn gh(endpoint: str, jq: str, paginate: bool) -> GhResult needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("gh")
+    std.sys.arg(mut cmd, "api")
+    if paginate { std.sys.arg(mut cmd, "--paginate") }
+    std.sys.arg(mut cmd, endpoint)
+    std.sys.arg(mut cmd, "--jq")
+    std.sys.arg(mut cmd, jq)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Inherit
+    let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+    GhResult { code: exit_code(out.status), text: out.stdout }
+}
+
+fn joined(a: str, b: str) -> str {
+    let out: str = ""
+    out.push(a)
+    out.push(b)
+    out
+}
+
+fn today() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt: std.time.DateTime = std.time.local(ts)?
+    std.time.format_date(dt.date)
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let dir: str = match parse_args(args) {
+        .Normal => "",
+        .Append { dir } => dir,
+        .Bad { code } => {
+            std.sys.Stdio.eprintln(USAGE)
+            return code
+        }
+    }
+    let repo: str = match std.sys.Env.var("HM_REPO") {
+        .Some(r) => if r.is_empty() { DEFAULT_REPO } else { r },
+        .None => DEFAULT_REPO,
+    }
+    let releases: GhResult = gh("repos/${repo}/releases", JQ_DOWNLOADS, true)?
+    if releases.code != 0 { return releases.code }
+    let downloads: i64 = sum_downloads(releases.text)
+    let repo_info: GhResult = gh("repos/${repo}", JQ_REPO, false)?
+    if repo_info.code != 0 { return repo_info.code }
+    let clones: GhResult = gh("repos/${repo}/traffic/clones", JQ_COUNTS, false)?
+    if clones.code != 0 { return clones.code }
+    let views: GhResult = gh("repos/${repo}/traffic/views", JQ_COUNTS, false)?
+    if views.code != 0 { return views.code }
+    let today_str: str = today()?
+    let repo_cols: str = chomp_newlines(repo_info.text)
+    let clone_cols: str = chomp_newlines(clones.text)
+    let view_cols: str = chomp_newlines(views.text)
+    let line: str = "${today_str},${downloads},${clone_cols},${view_cols},${repo_cols}"
+    std.sys.Stdio.write_out("${line}\n")?
+    if dir.is_empty() { return 0 }
+    std.sys.Fs.make_dir_all(dir)?
+    let stats_path: str = std.path.join(dir, "stats.csv")
+    let has_stats: bool = std.sys.Fs.exists(stats_path)?
+    let stats_size: u64 = if has_stats { std.sys.Fs.stat(stats_path)?.len } else { 0 }
+    let had_content: bool = has_stats && stats_size > 0
+    let existing: str = if had_content { std.sys.Fs.read_text(stats_path)? } else { "" }
+    std.sys.write_text(stats_path, stats_content(existing, had_content, today_str, line))?
+    let clones_days: GhResult = gh("repos/${repo}/traffic/clones", JQ_CLONES_DAILY, false)?
+    if clones_days.code != 0 { return clones_days.code }
+    let views_days: GhResult = gh("repos/${repo}/traffic/views", JQ_VIEWS_DAILY, false)?
+    if views_days.code != 0 { return views_days.code }
+    let daily_path: str = std.path.join(dir, "traffic-daily.csv")
+    let has_daily: bool = std.sys.Fs.exists(daily_path)?
+    let old_daily: str = if has_daily { std.sys.Fs.read_text(daily_path)? } else { "" }
+    let new_daily: str = joined(clones_days.text, views_days.text)
+    std.sys.write_text(daily_path, daily_content(old_daily, new_daily))?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let argv: Vec<str> = std.os.args()
+    try {
+        run(argv)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("stats: I/O error")
+            1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("stats: file is not valid UTF-8")
+            1
+        }
+    }
+}

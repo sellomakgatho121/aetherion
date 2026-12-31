@@ -2,7 +2,7 @@
 
 **State**: Phase 1 in progress — 2026-12-31. Conversion plan and inventory are in
 [docs/plans/15-blood-conversion.md](../plans/15-blood-conversion.md). `tools/blood` workspace is green
-(`blood check`, `blood lint`, `blood test` 37/37; six ports with parity tests + CI `blood` job).
+(`blood check`, `blood lint`, `blood test` 44/44; seven ports with parity tests + CI `blood` job).
 
 Phase 0 results (2026-12-31):
 - Android NDK `30.0.16248370` installed (`ANDROID_NDK_HOME` / `ANDROID_HOME`); Android SDK has platform 36/37,
@@ -32,9 +32,10 @@ Phase 1 (in progress, 2026-12-31):
 - Ported `tools/check-verified.sh` to `tools/blood/check_verified/` (unit tests 3; parity test `tools/test_check_verified_parity.py`, 17 ranges in a temp git repository; runs `git` through `std.sys.Process`).
 - Ported `tools/check-attribution.sh` to `tools/blood/check_attribution/` (unit tests 11; parity test `tools/test_check_attribution_parity.py`, 8 git ranges and 29 `--stdin` cases in a temp git repository; `printf %b` escapes ported as `expand_b`; documented difference: bash warns on stderr for `\x` without a hex digit, the port stays quiet).
 - Ported `phone/hermes-patches.sh` to `tools/blood/hermes_patches/` (unit tests 3; parity test `tools/test_hermes_patches_parity.py`, 11 cases across status, apply (conflict rollback and success), revert and an unknown command in a temp git repository, comparing exit status, output and working tree). Documented differences: missing patch dir or checkout prints one error line, an empty patch dir is an empty list (bash's literal glob plus sed error), and the usage line names `hermes-patches.sh` whatever the script path was.
-- Workspace gate: `blood check`, `blood lint`, `blood test` pass (37 tests); all six binaries build (`changelog`, `version_code`, `ci_changes`, `check_verified`, `check_attribution`, `hermes_patches`). Wired builds + parity tests into `tools/check.sh` blood group and CI `blood` job; spec 07-01/07-02/07-04 updated.
+- Ported `tools/stats.sh` to `tools/blood/stats/` (unit tests 7; parity test `tools/test_stats_parity.py`, 24 cases across usage, read-only snapshots, fresh and empty stores, same-day replacement, traffic merges and gh failures in a temp store with a fake `gh` built in Blood, comparing exit status, output, files and gh calls). Documented differences: a missing `--append DIR` prints the plain usage line instead of bash's `${2:?}` error (both exit 1), and a missing `gh` is one error line with exit 1 (bash's 127).
+- Workspace gate: `blood check`, `blood lint`, `blood test` pass (44 tests); all seven binaries build (`changelog`, `version_code`, `ci_changes`, `check_verified`, `check_attribution`, `hermes_patches`, `stats`). Wired builds + parity tests into `tools/check.sh` blood group and CI `blood` job; spec 07-01/07-02/07-04 updated.
 
-**Next**: continue Phase 1 — port the next small test-covered tools (e.g. `tools/stats.sh`, `phone/keep_note.py`, `tools/devtoken.py`); finish `linux-arm64` sysroot/CI verification; open/merge the PR for the branch.
+**Next**: continue Phase 1 — port the next small test-covered tools (e.g. `phone/keep_note.py`, `tools/release-gate.sh`, `tools/devtoken.py`); finish `linux-arm64` sysroot/CI verification; open/merge the PR for the branch.
 
 **Needs a real phone**: Android shell (Phase 4), Hermes plugin runtime (Phase 3), phone-side scripts (Phase 2) and
 WebView UI (Phase 5).
