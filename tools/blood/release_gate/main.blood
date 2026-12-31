@@ -1,0 +1,230 @@
+namespace release_gate
+
+// Port of tools/release-gate.sh: the check release.yml's gate job runs before anything is built. The tagged commit
+// (GITHUB_REPOSITORY, GITHUB_SHA) must be on main, and the CI workflow run a push to main started on it must pass.
+// A run still going is waited for (HM_GATE_WAIT seconds, default 1200, looking every HM_GATE_POLL, default 30); a
+// commit with no run gets HM_GATE_START seconds (default 120) for one to appear.
+//   release_gate
+// Exit 0 = release; 1 = don't, with the reason (and what to do) on stderr.
+// Differences from the script: a missing GITHUB_REPOSITORY or GITHUB_SHA prints `release-gate: <name> is not set`
+// instead of bash's `${VAR:?}` error (same exit 1); numeric settings are read as integers, a value that is not a
+// number counting as 0 and a negative one as 0; a missing gh binary is treated as a failed gh call (same exit 1 and
+// reason, without bash's own "command not found" line).
+
+const DEFAULT_WAIT: i64 = 1200
+const DEFAULT_START: i64 = 120
+const DEFAULT_POLL: i64 = 30
+const JQ_RUNS: str = ".workflow_runs[] | .status + \" \" + (.conclusion // \"\")"
+
+pub struct Config {
+    repo: str
+    sha: str
+    wait_s: i64
+    start_s: i64
+    poll: i64
+}
+
+pub enum RunsState {
+    Passed,
+    Empty,
+    Running,
+    Failed { first: str },
+}
+
+fn ascii_space(c: u8) -> bool {
+    c == ' ' || c == '\t'
+}
+
+/// A numeric setting: leading spaces, an optional sign, then the leading digits (what awk reads as a number).
+pub fn parse_int(s: str) -> i64 {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n && ascii_space(b[i]) { i += 1 }
+    let neg: bool = false
+    if i < n && (b[i] == '-' || b[i] == '+') {
+        if b[i] == '-' { neg = true }
+        i += 1
+    }
+    let value: i64 = 0
+    while i < n && b[i] >= '0' && b[i] <= '9' {
+        value = value * 10 + (b[i] - '0').to_i64()
+        i += 1
+    }
+    if neg { -value } else { value }
+}
+
+pub fn on_main(status: str) -> bool {
+    status == "ahead" || status == "identical"
+}
+
+/// Splits text into lines; a trailing newline does not make an extra empty line.
+fn split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let start: u64 = 0
+    while start < n {
+        let end: u64 = start
+        while end < n && b[end] != '\n' { end += 1 }
+        out.push(text[start..end].clone())
+        if end < n { start = end + 1 } else { start = n }
+    }
+    out
+}
+
+/// A command substitution strips every trailing newline.
+fn chomp_newlines(s: str) -> str {
+    let b: [u8] = s
+    let end: u64 = b.len()
+    while end > 0 && b[end - 1] == '\n' { end -= 1 }
+    s[0..end].clone()
+}
+
+/// What the runs answer means: any line exactly "completed success" passes; no text at all is Empty; any line that
+/// does not start with "completed " is Running; otherwise it Failed, reporting the first line.
+pub fn classify_runs(runs: str) -> RunsState {
+    if runs.is_empty() { return RunsState.Empty }
+    let lines: Vec<str> = split_lines(runs)
+    let first: str = if lines.len() > 0 { lines[0].clone() } else { "" }
+    let passed: bool = false
+    let running: bool = false
+    for line in lines {
+        if line == "completed success" { passed = true }
+        if !line.starts_with("completed ") { running = true }
+    }
+    if passed { return RunsState.Passed }
+    if running { return RunsState.Running }
+    RunsState.Failed { first: first }
+}
+
+struct GhResult {
+    code: u8
+    text: str
+}
+
+fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { .. } => 1,
+        .Unknown => 1,
+    }
+}
+
+fn gh(endpoint: str, jq: str) -> GhResult needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("gh")
+    std.sys.arg(mut cmd, "api")
+    std.sys.arg(mut cmd, endpoint)
+    std.sys.arg(mut cmd, "--jq")
+    std.sys.arg(mut cmd, jq)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Inherit
+    let out: std.sys.Output = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return GhResult { code: 127, text: "" },
+    }
+    GhResult { code: exit_code(out.status), text: out.stdout }
+}
+
+fn no(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("release-gate: ${message}")
+    1
+}
+
+fn required_env(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => if v.is_empty() { .None } else { .Some(v) },
+        .None => .None,
+    }
+}
+
+fn env_int(name: str, default: i64) -> i64 needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .None => default,
+        .Some(v) => {
+            if v.is_empty() {
+                default
+            } else {
+                let n: i64 = parse_int(v)
+                if n < 0 { 0 } else { n }
+            }
+        }
+    }
+}
+
+pub fn run(cfg: Config) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let compare: GhResult = gh("repos/${cfg.repo}/compare/${cfg.sha}...main", ".status")
+    if compare.code != 0 {
+        return no("could not compare ${cfg.sha} with main")
+    }
+    let status: str = chomp_newlines(compare.text)
+    if on_main(status) {
+        std.sys.Stdio.write_out("release-gate: ${cfg.sha} is on main\n")?
+    } else {
+        return no("${cfg.sha} is not on main (${status}). Tag a commit that is on main.")
+    }
+    loop (waited: i64 = 0) {
+        let endpoint: str = "repos/${cfg.repo}/actions/workflows/ci.yml/runs?head_sha=${cfg.sha}&event=push&branch=main&per_page=20"
+        let result: GhResult = gh(endpoint, JQ_RUNS)
+        if result.code != 0 {
+            return no("could not read the CI runs for ${cfg.sha}")
+        }
+        let runs: str = chomp_newlines(result.text)
+        match classify_runs(runs) {
+            .Passed => {
+                std.sys.Stdio.write_out("release-gate: CI passed on ${cfg.sha}\n")?
+                return 0
+            }
+            .Empty => {
+                if waited >= cfg.start_s {
+                    return no("CI never ran on ${cfg.sha}. Tag the commit a merge to main produced (the newest one), not one inside a merged branch.")
+                }
+                std.sys.Stdio.write_out("release-gate: no CI run on ${cfg.sha} yet, waiting\n")?
+            }
+            .Running => {
+                if waited >= cfg.wait_s {
+                    return no("CI on ${cfg.sha} is still running after ${waited}s. Run this workflow again when it has passed.")
+                }
+                std.sys.Stdio.write_out("release-gate: CI is still running on ${cfg.sha}, waiting\n")?
+            }
+            .Failed { first } => {
+                return no("CI did not pass on ${cfg.sha} (${first}). Re-run its failed jobs, then run this workflow again.")
+            }
+        }
+        std.time.sleep(std.time.seconds(cfg.poll))
+        continue(waited + cfg.poll)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let repo: str = match required_env("GITHUB_REPOSITORY") {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("release-gate: GITHUB_REPOSITORY is not set")
+            return 1
+        }
+    }
+    let sha: str = match required_env("GITHUB_SHA") {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("release-gate: GITHUB_SHA is not set")
+            return 1
+        }
+    }
+    let cfg: Config = Config {
+        repo: repo,
+        sha: sha,
+        wait_s: env_int("HM_GATE_WAIT", DEFAULT_WAIT),
+        start_s: env_int("HM_GATE_START", DEFAULT_START),
+        poll: env_int("HM_GATE_POLL", DEFAULT_POLL),
+    }
+    try {
+        run(cfg)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("release-gate: I/O error")
+            1
+        }
+    }
+}

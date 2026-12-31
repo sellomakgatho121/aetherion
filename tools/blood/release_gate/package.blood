@@ -1,0 +1,5 @@
+Package {
+    name: "release_gate"
+    version: "0.1.0"
+    entry: "release_gate.main"
+}

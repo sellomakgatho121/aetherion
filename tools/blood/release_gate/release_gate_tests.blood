@@ -1,0 +1,53 @@
+namespace release_gate
+
+fn state_text(runs: str) -> str {
+    match classify_runs(runs) {
+        .Passed => "passed",
+        .Empty => "empty",
+        .Running => "running",
+        .Failed { first } => "failed ${first}",
+    }
+}
+
+test "parse int reads numbers like awk" {
+    assert parse_int("1200") == 1200
+    assert parse_int(" 7") == 7
+    assert parse_int("-3") == -3
+    assert parse_int("+4") == 4
+    assert parse_int("12x") == 12
+    assert parse_int("abc") == 0
+    assert parse_int("") == 0
+    assert parse_int("0") == 0
+}
+
+test "only ahead and identical are on main" {
+    assert on_main("ahead")
+    assert on_main("identical")
+    assert !on_main("behind")
+    assert !on_main("diverged")
+    assert !on_main("")
+    assert !on_main("ahead ")
+    assert !on_main("AHEAD")
+}
+
+test "classify runs follows the grep checks" {
+    assert state_text("") == "empty"
+    assert state_text("completed success") == "passed"
+    assert state_text("completed failure") == "failed completed failure"
+    assert state_text("completed cancelled") == "failed completed cancelled"
+    assert state_text("queued ") == "running"
+    assert state_text("in_progress ") == "running"
+    assert state_text("completed") == "running"
+    assert state_text("completed success\nqueued ") == "passed"
+    assert state_text("completed failure\ncompleted success") == "passed"
+    assert state_text("completed failure\nin_progress ") == "running"
+    assert state_text("completed failure\ncompleted cancelled") == "failed completed failure"
+    assert state_text("completed success extra") == "failed completed success extra"
+}
+
+test "chomp newlines keeps everything before trailing newlines" {
+    assert chomp_newlines("ahead\n") == "ahead"
+    assert chomp_newlines("ahead\n\n") == "ahead"
+    assert chomp_newlines("ahead") == "ahead"
+    assert chomp_newlines("") == ""
+}

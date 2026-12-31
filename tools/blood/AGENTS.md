@@ -6,7 +6,7 @@ stay as they are until ported one at a time.
 
 ## Layout
 
-- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution", "hermes_patches", "stats"]`, `toolchain: "0.0.28"`).
+- `workspace.blood`: the Blood workspace (`members: ["changelog", "version_code", "ci_changes", "check_verified", "check_attribution", "hermes_patches", "stats", "release_gate"]`, `toolchain: "0.0.28"`).
 - `changelog/`: the full port of `tools/changelog.py` (`check`, `show`, `release`, `page`, same output and exit
   codes). `changelog.blood` is the program, `changelog_tests.blood` its tests.
 - `version_code/`: the port of `tools/version-code.sh` (`a.b.c` -> Android versionCode, same output and exit codes).
@@ -28,6 +28,7 @@ stay as they are until ported one at a time.
   literal glob and reports `conflict *.patch` with sed's read error); the usage line names `hermes-patches.sh`
   whatever the script path was.
 - `stats/`: the port of `tools/stats.sh` (a read-only `gh api` snapshot line: APK download total, 14-day clones/views, stars and forks; `--append DIR` updates `DIR/stats.csv` and merges `DIR/traffic-daily.csv` by date; `HM_REPO` overrides the repo; same output, exit codes and files). `main.blood` is the program, `stats_tests.blood` its tests. Documented differences: a missing `--append DIR` prints the plain usage line instead of bash's `${2:?}` error (both exit 1); a missing `gh` is one error line with exit 1 (bash's exit 127).
+- `release_gate/`: the port of `tools/release-gate.sh` (the check `release.yml`'s gate job runs before building: the tagged commit `GITHUB_SHA` must be on `main` and the CI workflow must have passed on it, waiting up to `HM_GATE_WAIT`/`HM_GATE_START` seconds and polling every `HM_GATE_POLL`; same output and exit codes). `main.blood` is the program, `release_gate_tests.blood` its tests. Documented differences: a missing `GITHUB_REPOSITORY` or `GITHUB_SHA` prints `release-gate: <name> is not set` instead of bash's `${VAR:?}` error (both exit 1); numeric settings that are not numbers count as 0 (bash's `[` reports an integer-expression error); a missing `gh` is treated as a failed call (same exit 1 and reason, without bash's command-not-found line).
 
 ## Commands (run from `tools/blood`)
 
@@ -41,6 +42,7 @@ stay as they are until ported one at a time.
     blood build check_attribution -o build/check_attribution
     blood build hermes_patches -o build/hermes_patches
     blood build stats -o build/stats
+    blood build release_gate -o build/release_gate
 
 Always pass `-o` when building a binary: without it, Blood names the output after the package in the workspace root,
 which is the package folder (on Windows it adds `.exe`, which is why it happens to work there).
@@ -81,6 +83,11 @@ refuses). Use the default native engine.
   directory and the logged `gh` calls with `tools/stats.sh` over usage errors, read-only snapshots, fresh and empty
   stores, same-day replacement, traffic merges and failing `gh` calls. The documented differences above are not
   compared. Needs `bash`.
+- `tools/test_release_gate_parity.py`: builds `release_gate` and a fake `gh` (a temp Blood program on PATH answering
+  the compare and runs calls from `FAKE_COMPARE` and a `FAKE_RUNS_FILE` of lines, logging its calls) and compares exit
+  status, stdout, stderr, the logged `gh` calls and the runs call count with `tools/release-gate.sh` over fixed
+  answers, waits (`HM_GATE_POLL=1` sleeps a second), empty or unset settings, extra arguments and missing
+  `GITHUB_REPOSITORY`/`GITHUB_SHA`. The documented differences above are not compared. Needs `bash`.
 
 `tools/check.sh blood` and CI's `blood` job run the Blood checks, builds and all parity tests. On Windows the parity
 tests need a real bash (Git Bash; set `BASH` if it is not found), while `blood check`, `blood lint` and `blood test`
